@@ -15,29 +15,15 @@ const firebaseConfig = {
 
 if (firebaseConfig.apiKey && firebaseConfig.projectId) {
 	firebase.initializeApp(firebaseConfig);
-	const messaging = firebase.messaging();
-
-	messaging.onBackgroundMessage((payload) => {
-		const data = payload.data || {};
-		const title = payload.notification?.title || data.title || 'VibeLive';
-		const body = payload.notification?.body || data.body || 'You have a new update';
-		const icon = payload.notification?.image || '/vibe-live.webp';
-
-		self.registration.showNotification(title, {
-			body,
-			icon,
-			badge: '/vibe-live.webp',
-			tag: data.type || 'vibelive_push',
-			data: {
-				route: data.route || '/home'
-			}
-		});
-	});
+	firebase.messaging();
 }
 
 self.addEventListener('notificationclick', (event) => {
 	event.notification.close();
-	const targetRoute = event.notification?.data?.route || '/home';
+
+	const rawData = event.notification?.data || {};
+	const fcmData = rawData.FCM_MSG?.data || rawData;
+	const targetRoute = fcmData.route || '/home';
 	const targetUrl = new URL(targetRoute, self.location.origin).href;
 
 	event.waitUntil(
