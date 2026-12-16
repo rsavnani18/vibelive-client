@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { getUnreadMessagesCount } from '#lib/stores/unreadMessages.svelte';
 	import { Haptics, ImpactStyle } from '@capacitor/haptics';
 	import {
 		ChevronRight,
@@ -11,7 +12,7 @@
 	} from '@lucide/svelte';
 
 	let {
-		unreadMessages = 0,
+		unreadMessages = undefined,
 		isLoggingOut = false,
 		onLogoutClick
 	}: {
@@ -19,6 +20,12 @@
 		isLoggingOut?: boolean;
 		onLogoutClick: () => void;
 	} = $props();
+
+	let effectiveUnread = $derived(
+		typeof unreadMessages === 'number' && unreadMessages > 0
+			? unreadMessages
+			: getUnreadMessagesCount()
+	);
 
 	async function tapHaptic(style: ImpactStyle = ImpactStyle.Light) {
 		try {
@@ -56,15 +63,21 @@
 				>
 					<MessageCircle class="h-[18px] w-[18px]" />
 				</span>
-				<span class="text-sm font-semibold text-zinc-900 dark:text-white">Messages</span>
+				<span class="text-sm font-semibold text-zinc-900 dark:text-white">
+					Messages{#if effectiveUnread > 0}
+						<span class="ml-1 font-bold text-[#ff2e93] dark:text-[#ff6bb5]">
+							({effectiveUnread > 99 ? '99+' : effectiveUnread})
+						</span>
+					{/if}
+				</span>
 			</div>
 
 			<div class="flex items-center gap-2">
-				{#if unreadMessages > 0}
+				{#if effectiveUnread > 0}
 					<span
 						class="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#ff2e93] px-1.5 text-[10px] font-bold text-white shadow-[0_0_8px_rgba(255,46,147,0.5)]"
 					>
-						{unreadMessages > 99 ? '99+' : unreadMessages}
+						{effectiveUnread > 99 ? '99+' : effectiveUnread}
 					</span>
 				{/if}
 				<ChevronRight class="h-4 w-4 text-zinc-400 dark:text-pink-200/45" />

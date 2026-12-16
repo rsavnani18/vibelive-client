@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { getUnreadMessagesCount } from '#lib/stores/unreadMessages.svelte';
 	import { Haptics, ImpactStyle } from '@capacitor/haptics';
 	import { Compass, House, MessageCircle, UserRound } from '@lucide/svelte';
 	import type { Component } from 'svelte';
@@ -12,7 +13,11 @@
 		icon: Component<{ class?: string; strokeWidth?: number }>;
 	}
 
-	let { unreadMessages = 0 }: { unreadMessages?: number } = $props();
+	let { unreadMessages = undefined }: { unreadMessages?: number } = $props();
+
+	let effectiveUnread = $derived(
+		typeof unreadMessages === 'number' ? unreadMessages : getUnreadMessagesCount()
+	);
 
 	const LONG_PRESS_DURATION = 2000;
 
@@ -65,7 +70,6 @@
 		pressedId = item.id;
 		longPressTriggered = false;
 
-		// Show floating tooltip after holding for 2 seconds
 		pressTimer = setTimeout(() => {
 			longPressTriggered = true;
 			activeTooltip = item.id;
@@ -78,7 +82,6 @@
 		pressedId = null;
 
 		if (longPressTriggered) {
-			// Keep tooltip readable briefly after release, then fade out
 			clearHideTimer();
 			hideTooltipTimer = setTimeout(() => {
 				activeTooltip = null;
@@ -130,7 +133,6 @@
 			{@const isPressed = pressedId === item.id}
 
 			<div class="relative flex flex-col items-center justify-center">
-				<!-- Floating Long-Press Tooltip (Appears after 2s hold) -->
 				{#if showingTooltip}
 					<div
 						role="tooltip"
@@ -140,7 +142,6 @@
 							class="relative rounded-full border border-pink-400/35 bg-[#360a1e]/95 px-3 py-1 text-[11px] font-semibold tracking-wider whitespace-nowrap text-white shadow-[0_8px_24px_rgba(0,0,0,0.65)] backdrop-blur-xl"
 						>
 							{item.label}
-							<!-- Tooltip Pointer Arrow -->
 							<span
 								class="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-r border-b border-pink-400/35 bg-[#360a1e]"
 							></span>
@@ -148,7 +149,6 @@
 					</div>
 				{/if}
 
-				<!-- Icon-Only Native Tab Button -->
 				<button
 					type="button"
 					aria-label={item.label}
@@ -178,17 +178,15 @@
 							strokeWidth={active ? 2.4 : 1.9}
 						/>
 
-						<!-- Optional Unread Badge on Messages -->
-						{#if item.id === 'messages' && unreadMessages > 0}
+						{#if item.id === 'messages' && effectiveUnread > 0}
 							<span
 								class="absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full border border-[#220512] bg-[#ff2e93] px-1 text-[9px] font-bold text-white shadow-[0_0_8px_#ff2e93]"
 							>
-								{unreadMessages > 99 ? '99+' : unreadMessages}
+								{effectiveUnread > 99 ? '99+' : effectiveUnread}
 							</span>
 						{/if}
 					</div>
 
-					<!-- Active Indicator Dot -->
 					<span
 						class="mt-1 h-1 rounded-full transition-all duration-200 {active
 							? 'w-4 bg-gradient-to-r from-[#ff2e93] to-[#ff85c8] opacity-100 shadow-[0_0_8px_#ff2e93]'
