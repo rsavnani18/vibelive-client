@@ -12,12 +12,17 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().hide();
+        }
+
         EdgeToEdge.enable(
             this,
             SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         );
-        super.onCreate(savedInstanceState);
 
         if (getWindow() != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
