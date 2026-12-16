@@ -12,7 +12,7 @@
 	} from '@lucide/svelte';
 
 	const SUPPORT_EMAIL = 'codevix26@gmail.com';
-	const NATIVE_WEB_ORIGIN = 'https://vibelive.pro';
+	const NATIVE_WEB_ORIGIN = 'https://vibelive-three.vercel.app';
 
 	let {
 		userId = ''
@@ -29,22 +29,20 @@
 		void goto('/profile/app-settings/blocked-users');
 	}
 
-	function handleOpenExternalPage(path: '/privacy' | '/terms' | '/about') {
+	function handleOpenExternalPage(path: '/legal/privacy' | '/legal/terms' | '/legal/about') {
 		triggerHaptic();
+
+		// Android APK -> Vercel production URL | Web -> auto-detects localhost or live domain
 		const baseOrigin = isNativeApp() ? NATIVE_WEB_ORIGIN : window.location.origin;
 		const fullUrl = `${baseOrigin}${path}`;
 
-		// Opens external system browser both in Web and Capacitor Android/iOS APK
-		const opened = window.open(fullUrl, isNativeApp() ? '_system' : '_blank', 'noopener,noreferrer');
-		if (!opened) {
-			const link = document.createElement('a');
-			link.href = fullUrl;
-			link.target = '_blank';
-			link.rel = 'noopener noreferrer';
-			document.body.appendChild(link);
-			link.click();
-			link.remove();
-		}
+		const link = document.createElement('a');
+		link.href = fullUrl;
+		link.target = '_blank';
+		link.rel = 'noopener noreferrer';
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
 	}
 
 	function handleOpenSupport() {
@@ -87,10 +85,10 @@
 			<ChevronRight class="h-4 w-4 text-zinc-400 dark:text-pink-200/45" />
 		</button>
 
-		<!-- 2. Privacy Policy (External Browser -> /privacy) -->
+		<!-- 2. Privacy Policy (External Browser -> /legal/privacy) -->
 		<button
 			type="button"
-			onclick={() => handleOpenExternalPage('/privacy')}
+			onclick={() => handleOpenExternalPage('/legal/privacy')}
 			class="flex w-full cursor-pointer touch-manipulation items-center justify-between px-4 py-3.5 text-left transition hover:bg-pink-50/70 active:scale-[0.99] dark:hover:bg-white/5"
 		>
 			<div class="flex items-center gap-3">
@@ -104,10 +102,10 @@
 			<ChevronRight class="h-4 w-4 text-zinc-400 dark:text-pink-200/45" />
 		</button>
 
-		<!-- 3. Terms & Conditions (External Browser -> /terms) -->
+		<!-- 3. Terms & Conditions (External Browser -> /legal/terms) -->
 		<button
 			type="button"
-			onclick={() => handleOpenExternalPage('/terms')}
+			onclick={() => handleOpenExternalPage('/legal/terms')}
 			class="flex w-full cursor-pointer touch-manipulation items-center justify-between px-4 py-3.5 text-left transition hover:bg-pink-50/70 active:scale-[0.99] dark:hover:bg-white/5"
 		>
 			<div class="flex items-center gap-3">
@@ -123,10 +121,10 @@
 			<ChevronRight class="h-4 w-4 text-zinc-400 dark:text-pink-200/45" />
 		</button>
 
-		<!-- 4. About Us (External Browser -> /about) -->
+		<!-- 4. About Us (External Browser -> /legal/about) -->
 		<button
 			type="button"
-			onclick={() => handleOpenExternalPage('/about')}
+			onclick={() => handleOpenExternalPage('/legal/about')}
 			class="flex w-full cursor-pointer touch-manipulation items-center justify-between px-4 py-3.5 text-left transition hover:bg-pink-50/70 active:scale-[0.99] dark:hover:bg-white/5"
 		>
 			<div class="flex items-center gap-3">
