@@ -27,15 +27,15 @@ jobs:
 
       - name: Install Dependencies & Build Web Bundle
         env:
-          PUBLIC_API_BASE_URL: ${{ secrets.PUBLIC_API_BASE_URL }}
-          PUBLIC_IMAGEKIT_PUBLIC_KEY: ${{ secrets.PUBLIC_IMAGEKIT_PUBLIC_KEY }}
-          PUBLIC_FIREBASE_API_KEY: ${{ secrets.PUBLIC_FIREBASE_API_KEY }}
-          PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ secrets.PUBLIC_FIREBASE_AUTH_DOMAIN }}
-          PUBLIC_FIREBASE_DATABASE_URL: ${{ secrets.PUBLIC_FIREBASE_DATABASE_URL }}
-          PUBLIC_FIREBASE_PROJECT_ID: ${{ secrets.PUBLIC_FIREBASE_PROJECT_ID }}
-          PUBLIC_FIREBASE_STORAGE_BUCKET: ${{ secrets.PUBLIC_FIREBASE_STORAGE_BUCKET }}
-          PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
-          PUBLIC_FIREBASE_APP_ID: ${{ secrets.PUBLIC_FIREBASE_APP_ID }}
+          PUBLIC_API_BASE_URL: https://vibelive-server.onrender.com/api/v1
+          PUBLIC_IMAGEKIT_PUBLIC_KEY: public_MqvMYNptIpmBQAQi2GxGakNqQK0=
+          PUBLIC_FIREBASE_API_KEY: AIzaSyBUEwGzDB9MYTjfyRKkDTJplrK5w5Qd9kg
+          PUBLIC_FIREBASE_AUTH_DOMAIN: vibelive-8bd0e.firebaseapp.com
+          PUBLIC_FIREBASE_DATABASE_URL: https://vibelive-8bd0e-default-rtdb.asia-southeast1.firebasedatabase.app
+          PUBLIC_FIREBASE_PROJECT_ID: vibelive-8bd0e
+          PUBLIC_FIREBASE_STORAGE_BUCKET: vibelive-8bd0e.firebasestorage.app
+          PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '171974816811'
+          PUBLIC_FIREBASE_APP_ID: 1:171974816811:web:161025e4f82c35d050a66e
         run: |
           pnpm install --frozen-lockfile
           pnpm build
