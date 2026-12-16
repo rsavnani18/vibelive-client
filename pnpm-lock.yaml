@@ -11,6 +11,9 @@ importers:
       '@capacitor-firebase/authentication':
         specifier: ^8.7.0
         version: 8.7.0(@capacitor/core@9.2.0)(firebase@13.5.0)
+      '@capacitor-firebase/messaging':
+        specifier: ^9.0.0
+        version: 9.0.0(@capacitor/core@9.2.0)(firebase@13.5.0)
       '@capacitor/android':
         specifier: ^9.2.0
         version: 9.2.0(@capacitor/core@9.2.0)
@@ -146,6 +149,15 @@ packages:
     peerDependencies:
       '@capacitor/core': '>=8.0.0'
       firebase: ^12.6.0
+    peerDependenciesMeta:
+      firebase:
+        optional: true
+
+  '@capacitor-firebase/messaging@9.0.0':
+    resolution: {integrity: sha512-tjfWJOHzCu6j3hNEvOq+FIDMQdMteMcWUnLRNydaYuqeLAnTQmmUMjYZS/Fh/mkpJcx5yg3pUQQqN9SEjOPqww==}
+    peerDependencies:
+      '@capacitor/core': '>=9.0.0'
+      firebase: ^13.4.0
     peerDependenciesMeta:
       firebase:
         optional: true
@@ -2211,6 +2223,12 @@ snapshots:
       keyv: 5.6.0
 
   '@capacitor-firebase/authentication@8.7.0(@capacitor/core@9.2.0)(firebase@13.5.0)':
+    dependencies:
+      '@capacitor/core': 9.2.0
+    optionalDependencies:
+      firebase: 13.5.0
+
+  '@capacitor-firebase/messaging@9.0.0(@capacitor/core@9.2.0)(firebase@13.5.0)':
     dependencies:
       '@capacitor/core': 9.2.0
     optionalDependencies:

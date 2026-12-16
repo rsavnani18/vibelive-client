@@ -9,5 +9,6 @@ export const variables = defineEnvVars({
 	PUBLIC_FIREBASE_PROJECT_ID: { public: true, static: true },
 	PUBLIC_FIREBASE_STORAGE_BUCKET: { public: true, static: true },
 	PUBLIC_FIREBASE_MESSAGING_SENDER_ID: { public: true, static: true },
-	PUBLIC_FIREBASE_APP_ID: { public: true, static: true }
+	PUBLIC_FIREBASE_APP_ID: { public: true, static: true },
+	PUBLIC_FIREBASE_VAPID_KEY: { public: true, static: true }
 });

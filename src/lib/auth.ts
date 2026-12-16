@@ -8,6 +8,7 @@ import {
 	signOut
 } from 'firebase/auth';
 import { auth } from './firebase';
+import { unregisterPushToken } from './notifications';
 
 // Platform helper (true = Android/iOS Capacitor, false = Web Browser)
 export const isNativeApp = (): boolean => Capacitor.isNativePlatform();
@@ -36,8 +37,9 @@ export async function loginWithMpinCustomToken(customToken: string) {
 	return await signInWithCustomToken(auth, customToken);
 }
 
-// 3. Unified Logout (clears both Native and JS sessions)
+// 3. Unified Logout (clears push token + both Native and JS sessions)
 export async function logoutUser() {
+	await unregisterPushToken();
 	if (isNativeApp()) {
 		await FirebaseAuthentication.signOut();
 	}

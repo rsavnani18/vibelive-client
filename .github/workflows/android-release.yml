@@ -36,6 +36,7 @@ jobs:
           PUBLIC_FIREBASE_STORAGE_BUCKET: vibelive-8bd0e.firebasestorage.app
           PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '171974816811'
           PUBLIC_FIREBASE_APP_ID: 1:171974816811:web:161025e4f82c35d050a66e
+          PUBLIC_FIREBASE_VAPID_KEY: BGPj9ZlMpRq0b_XLUjtdgC_PdeM_9ht1mLpJSrRAQGuGNH6-1gyaeFFAXzfXnPOihNPRvMaPuI_fKVgO6sqTvhw
         run: |
           pnpm install --no-frozen-lockfile
           pnpm build
