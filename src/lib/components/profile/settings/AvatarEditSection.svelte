@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL, PUBLIC_IMAGEKIT_PUBLIC_KEY } from '$app/env/public';
+	import { apiFetch, ensureImageKitPublicKey } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import { isNativeApp } from '#lib/auth';
 	import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -217,7 +217,7 @@
 			const idToken = await currentUser.getIdToken();
 
 			// 1. Get ImageKit signature (server enforces 24h cooldown here too)
-			const ikAuthRes = await fetch(`${PUBLIC_API_BASE_URL}/imagekit/auth?purpose=avatar`, {
+			const ikAuthRes = await apiFetch(`/imagekit/auth?purpose=avatar`, {
 				headers: { Authorization: `Bearer ${idToken}` }
 			});
 			const ikAuth = await ikAuthRes.json().catch(() => ({}));
@@ -225,7 +225,7 @@
 				throw new Error(ikAuth.error || 'Avatar upload is currently locked.');
 			}
 
-			const publicKey = ikAuth.publicKey || PUBLIC_IMAGEKIT_PUBLIC_KEY;
+			const publicKey = ikAuth.publicKey || (await ensureImageKitPublicKey());
 			const fileName = `avatar_${currentUser.uid}_${Date.now()}.webp`;
 			const formData = new FormData();
 			formData.append('file', blob, fileName);
@@ -246,7 +246,7 @@
 			}
 
 			// 2. Persist avatar server-side with 24h cooldown stamp
-			const saveRes = await fetch(`${PUBLIC_API_BASE_URL}/user/avatar`, {
+			const saveRes = await apiFetch(`/user/avatar`, {
 				method: 'PATCH',
 				headers: {
 					'Content-Type': 'application/json',

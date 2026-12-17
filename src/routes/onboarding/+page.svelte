@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL, PUBLIC_IMAGEKIT_PUBLIC_KEY } from '$app/env/public';
+	import { apiFetch, ensureImageKitPublicKey } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import { isNativeApp, logoutUser } from '#lib/auth';
 	import { onboardingSchema } from '#lib/schemas/auth';
@@ -126,7 +126,7 @@
 			// Verify if account is suspended or profile is already completed
 			try {
 				const idToken = await user.getIdToken();
-				const res = await fetch(`${PUBLIC_API_BASE_URL}/auth/sync`, {
+				const res = await apiFetch(`/auth/sync`, {
 					method: 'POST',
 					headers: {
 						'Content-Type': 'application/json',
@@ -304,7 +304,7 @@
 			}
 
 			const idToken = await currentUser.getIdToken();
-			const ikAuthRes = await fetch(`${PUBLIC_API_BASE_URL}/imagekit/auth`, {
+			const ikAuthRes = await apiFetch(`/imagekit/auth`, {
 				headers: {
 					Authorization: `Bearer ${idToken}`
 				}
@@ -319,7 +319,7 @@
 				throw new Error(ikAuth.error || 'Unable to authorize avatar upload.');
 			}
 
-			const publicKey = ikAuth.publicKey || PUBLIC_IMAGEKIT_PUBLIC_KEY;
+			const publicKey = ikAuth.publicKey || (await ensureImageKitPublicKey());
 			if (!publicKey) {
 				throw new Error('Media service configuration is incomplete.');
 			}
@@ -415,7 +415,7 @@
 			}
 
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/user/complete-onboarding`, {
+			const res = await apiFetch(`/user/complete-onboarding`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',

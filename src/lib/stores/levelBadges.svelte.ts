@@ -1,4 +1,4 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import { apiFetch } from '#lib/apiConfig';
 import { auth } from '#lib/firebase';
 
 export interface BackendBadgeStyle {
@@ -484,7 +484,7 @@ export async function fetchUserLevelDetails(force = false): Promise<{
 	inflightPromise = (async () => {
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/user/levels`, {
+			const res = await apiFetch(`/user/levels`, {
 				headers: { Authorization: `Bearer ${idToken}` }
 			});
 			if (!res.ok) return { rich: cachedRichProgress, charm: cachedCharmProgress };

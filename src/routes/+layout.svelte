@@ -1,27 +1,57 @@
 <script lang="ts">
 	import './layout.css';
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import favicon from '#lib/assets/favicon.svg';
 	import { initSessionTheme } from '#lib/stores/theme.svelte';
 	import { auth } from '#lib/firebase';
+	import {
+		getAppConfig,
+		getApkUpdateState,
+		initRemoteConfig,
+		refreshRemoteConfig,
+		type ApkUpdateState
+	} from '#lib/apiConfig';
 	import { onAuthStateChanged } from 'firebase/auth';
 	import {
+		bindNativePushWindowBridges,
+		consumeNativePendingRoute,
 		getNotificationPromptStatus,
 		initPushNotificationsIfGranted,
-		requestAndInitPushNotifications
+		requestAndInitPushNotifications,
+		setForegroundNotificationHandler,
+		type ForegroundPushBanner
 	} from '#lib/notifications';
-	import { Bell, X } from '@lucide/svelte';
+	import { Haptics, ImpactStyle } from '@capacitor/haptics';
+	import { Bell, Download, RefreshCw, Wrench, X } from '@lucide/svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
 	const DISMISS_STORAGE_KEY = 'vibelive_push_prompt_dismissed_until';
-	const DISMISS_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+	const DISMISS_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
 
 	let isSignedIn = $state(false);
 	let canPromptNotifications = $state(false);
 	let isRequestingPermission = $state(false);
+
+	let activeBanner = $state<ForegroundPushBanner | null>(null);
+	let bannerTimer: ReturnType<typeof setTimeout> | null = null;
+
+	let maintenanceMode = $state(false);
+	let maintenanceMessage = $state('VibeLive is undergoing quick maintenance. Please try again shortly.');
+	let checkingMaintenance = $state(false);
+
+	let updateState = $state<ApkUpdateState>({
+		show: false,
+		force: false,
+		installedVersion: '',
+		targetVersion: '',
+		downloadUrl: '',
+		message: ''
+	});
+	let dismissedOptionalVersion = $state<string | null>(null);
 
 	let currentPath = $derived(page.url.pathname.replace(/\/+$/, '') || '/');
 	let isAuthOrLegalRoute = $derived(
@@ -31,9 +61,74 @@
 			currentPath.startsWith('/legal')
 	);
 
-	let showNotificationPrompt = $derived(
-		isSignedIn && canPromptNotifications && !isAuthOrLegalRoute
+	let showUpdatePopup = $derived(
+		!maintenanceMode &&
+			updateState.show &&
+			(updateState.force || dismissedOptionalVersion !== updateState.targetVersion)
 	);
+
+	let showNotificationPrompt = $derived(
+		!maintenanceMode &&
+			!showUpdatePopup &&
+			isSignedIn &&
+			canPromptNotifications &&
+			!isAuthOrLegalRoute &&
+			!activeBanner
+	);
+
+	async function syncRemoteFlags(force = false) {
+		const cfg = force ? await refreshRemoteConfig(true) : await initRemoteConfig();
+		maintenanceMode = cfg.maintenanceMode;
+		maintenanceMessage = cfg.maintenanceMessage;
+		updateState = await getApkUpdateState(cfg);
+	}
+
+	async function handleMaintenanceRetry() {
+		if (checkingMaintenance) return;
+		checkingMaintenance = true;
+		try {
+			await syncRemoteFlags(true);
+		} finally {
+			checkingMaintenance = false;
+		}
+	}
+
+	function handleOpenUpdateUrl() {
+		if (!updateState.downloadUrl) return;
+		window.open(updateState.downloadUrl, '_blank', 'noopener,noreferrer');
+	}
+
+	function handleDismissOptionalUpdate() {
+		if (!updateState.force) {
+			dismissedOptionalVersion = updateState.targetVersion;
+		}
+	}
+
+	function showInAppBanner(banner: ForegroundPushBanner) {
+		if (bannerTimer) clearTimeout(bannerTimer);
+		activeBanner = banner;
+		void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
+
+		bannerTimer = setTimeout(() => {
+			activeBanner = null;
+			bannerTimer = null;
+		}, 4200);
+	}
+
+	function closeInAppBanner() {
+		if (bannerTimer) {
+			clearTimeout(bannerTimer);
+			bannerTimer = null;
+		}
+		activeBanner = null;
+	}
+
+	async function handleBannerTap() {
+		if (!activeBanner) return;
+		const route = activeBanner.route || '/home';
+		closeInAppBanner();
+		await goto(route);
+	}
 
 	function isPromptSnoozed(): boolean {
 		try {
@@ -75,14 +170,33 @@
 	}
 
 	onMount(() => {
-		// Initialize session in default Light Mode on every fresh launch
 		initSessionTheme();
 
-		// Listen to Firebase Auth for push notification registration / optional prompt
+		const cached = getAppConfig();
+		maintenanceMode = cached.maintenanceMode;
+		maintenanceMessage = cached.maintenanceMessage;
+		void syncRemoteFlags(false);
+
+		setForegroundNotificationHandler((banner) => {
+			if (!isAuthOrLegalRoute && !maintenanceMode) {
+				showInAppBanner(banner);
+			}
+		});
+		bindNativePushWindowBridges();
+
+		// Handle notification tap when APK was closed (cold start)
+		const pendingRoute = consumeNativePendingRoute();
+		if (pendingRoute) {
+			setTimeout(() => {
+				void goto(pendingRoute);
+			}, 50);
+		}
+
 		const unsubAuth = onAuthStateChanged(auth, async (user) => {
 			if (!user) {
 				isSignedIn = false;
 				canPromptNotifications = false;
+				closeInAppBanner();
 				return;
 			}
 
@@ -99,14 +213,12 @@
 			}
 		});
 
-		// 1. Disable long-press context menu (Download/Share/Copy image) except inside inputs
 		const handleContextMenu = (e: MouseEvent) => {
 			if (!isEditableTarget(e.target)) {
 				e.preventDefault();
 			}
 		};
 
-		// 2. Disable dragging images or links
 		const handleDragStart = (e: DragEvent) => {
 			if (e.target instanceof HTMLElement) {
 				const tag = e.target.tagName;
@@ -116,7 +228,6 @@
 			}
 		};
 
-		// 3. Block multi-touch pinch-to-zoom on Android/iOS browsers & WebViews
 		const handleTouchStart = (e: TouchEvent) => {
 			if (e.touches.length > 1) {
 				e.preventDefault();
@@ -129,19 +240,16 @@
 			}
 		};
 
-		// 4. Block iOS Safari / WKWebView pinch gesture events
 		const handleGesture = (e: Event) => {
 			e.preventDefault();
 		};
 
-		// 5. Block Ctrl/Cmd + scroll wheel zoom on desktop/trackpad
 		const handleWheel = (e: WheelEvent) => {
 			if (e.ctrlKey || e.metaKey) {
 				e.preventDefault();
 			}
 		};
 
-		// 6. Block Ctrl/Cmd + (+ / - / 0) keyboard zoom shortcuts
 		const handleKeyDown = (e: KeyboardEvent) => {
 			if ((e.ctrlKey || e.metaKey) && ['+', '-', '=', '0'].includes(e.key)) {
 				e.preventDefault();
@@ -160,6 +268,8 @@
 
 		return () => {
 			unsubAuth();
+			setForegroundNotificationHandler(null);
+			if (bannerTimer) clearTimeout(bannerTimer);
 			window.removeEventListener('contextmenu', handleContextMenu);
 			window.removeEventListener('dragstart', handleDragStart);
 			window.removeEventListener('touchstart', handleTouchStart);
@@ -177,6 +287,137 @@
 	<link rel="icon" href={favicon} />
 	<meta name="theme-color" content="#f8f5fb" />
 </svelte:head>
+
+{#if maintenanceMode}
+	<div
+		class="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#f8f5fb] px-6 text-center select-none dark:bg-[#17040d]"
+	>
+		<div
+			class="flex w-full max-w-[380px] flex-col items-center gap-4 rounded-[28px] border border-pink-200/85 bg-white/95 p-7 shadow-[0_18px_50px_rgba(255,46,147,0.14)] dark:border-pink-300/20 dark:bg-[#230613]/95 dark:shadow-[0_22px_60px_rgba(0,0,0,0.75)]"
+		>
+			<div
+				class="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#ff2e93]/12 text-[#ff2e93] dark:bg-[#ff2e93]/20 dark:text-[#ff6bb5]"
+			>
+				<Wrench class="h-8 w-8" />
+			</div>
+
+			<div class="space-y-1.5">
+				<h1 class="text-lg font-extrabold text-zinc-900 dark:text-white">
+					Under Maintenance
+				</h1>
+				<p class="text-sm leading-relaxed text-zinc-600 dark:text-pink-200/75">
+					{maintenanceMessage}
+				</p>
+			</div>
+
+			<button
+				type="button"
+				disabled={checkingMaintenance}
+				onclick={handleMaintenanceRetry}
+				class="mt-2 inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ff2e93] to-[#d81b6f] px-5 text-sm font-extrabold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-60"
+			>
+				<RefreshCw class="h-4 w-4 {checkingMaintenance ? 'animate-spin' : ''}" />
+				{checkingMaintenance ? 'Checking...' : 'Check Again'}
+			</button>
+		</div>
+	</div>
+{/if}
+
+{#if showUpdatePopup}
+	<div
+		class="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 px-5 backdrop-blur-sm select-none"
+	>
+		<div
+			class="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-[26px] border border-pink-200/85 bg-white p-6 text-center shadow-[0_20px_55px_rgba(0,0,0,0.28)] dark:border-pink-300/20 dark:bg-[#230613]"
+		>
+			<div
+				class="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#ff2e93]/12 text-[#ff2e93] dark:bg-[#ff2e93]/20 dark:text-[#ff6bb5]"
+			>
+				<Download class="h-7 w-7" />
+			</div>
+
+			<div class="space-y-1">
+				<h2 class="text-base font-extrabold text-zinc-900 dark:text-white">
+					{updateState.force ? 'Update Required' : 'Update Available'}
+				</h2>
+				<p class="text-[11px] font-semibold text-[#ff2e93] dark:text-[#ff6bb5]">
+					v{updateState.installedVersion} → v{updateState.targetVersion}
+				</p>
+				<p class="pt-1 text-xs leading-relaxed text-zinc-600 dark:text-pink-200/75">
+					{updateState.message}
+				</p>
+			</div>
+
+			<div class="flex w-full flex-col gap-2 pt-1">
+				<button
+					type="button"
+					onclick={handleOpenUpdateUrl}
+					class="h-11 w-full cursor-pointer rounded-2xl bg-gradient-to-r from-[#ff2e93] to-[#d81b6f] text-sm font-extrabold text-white shadow-sm transition active:scale-[0.98]"
+				>
+					Update Now
+				</button>
+
+				{#if !updateState.force}
+					<button
+						type="button"
+						onclick={handleDismissOptionalUpdate}
+						class="h-10 w-full cursor-pointer rounded-2xl text-xs font-bold text-zinc-500 transition hover:bg-pink-50 dark:text-pink-200/65 dark:hover:bg-white/10"
+					>
+						Later
+					</button>
+				{/if}
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if activeBanner && !maintenanceMode}
+	<div
+		class="fixed inset-x-0 top-0 z-50 flex justify-center px-3 pt-[max(0.65rem,env(safe-area-inset-top))] select-none"
+	>
+		<div
+			class="flex w-full max-w-[460px] items-center gap-3 rounded-[22px] border border-pink-200/90 bg-white/95 p-3 shadow-[0_14px_36px_rgba(255,46,147,0.18)] backdrop-blur-2xl dark:border-pink-300/25 dark:bg-[#230613]/95 dark:shadow-[0_18px_45px_rgba(0,0,0,0.75)]"
+		>
+			<button
+				type="button"
+				onclick={handleBannerTap}
+				class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+			>
+				{#if activeBanner.imageUrl}
+					<img
+						src={activeBanner.imageUrl}
+						alt=""
+						class="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-[#ff2e93]/30"
+					/>
+				{:else}
+					<div
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#ff2e93]/12 text-[#ff2e93] dark:bg-[#ff2e93]/20 dark:text-[#ff6bb5]"
+					>
+						<Bell class="h-5 w-5" />
+					</div>
+				{/if}
+
+				<div class="min-w-0 flex-1">
+					<p class="truncate text-xs font-extrabold text-zinc-900 dark:text-white">
+						{activeBanner.title}
+					</p>
+					<p class="truncate text-[11px] text-zinc-500 dark:text-pink-200/70">
+						{activeBanner.body}
+					</p>
+				</div>
+			</button>
+
+			<button
+				type="button"
+				onclick={closeInAppBanner}
+				aria-label="Close notification"
+				class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-zinc-400 transition hover:bg-pink-50 hover:text-zinc-700 dark:text-pink-200/50 dark:hover:bg-white/10 dark:hover:text-white"
+			>
+				<X class="h-4 w-4" />
+			</button>
+		</div>
+	</div>
+{/if}
 
 {#if showNotificationPrompt}
 	<div

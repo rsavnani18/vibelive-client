@@ -35,6 +35,15 @@
 
         </activity>
 
+        <!-- Custom FCM Service: Compact notification (left heart icon + right circular avatar) -->
+        <service
+            android:name=".VibeLiveMessagingService"
+            android:exported="false">
+            <intent-filter android:priority="1">
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

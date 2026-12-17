@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { Button } from '#lib/components/ui/button';
 	import { auth } from '#lib/firebase';
 	import { loginWithGoogle, loginWithMpinCustomToken, logoutUser } from '#lib/auth';
@@ -204,7 +204,7 @@
 		await tapHaptic(ImpactStyle.Medium);
 
 		try {
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/auth/mpin-login`, {
+			const res = await apiFetch(`/auth/mpin-login`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(validation.data)
@@ -239,7 +239,7 @@
 			const userCred = await loginWithGoogle();
 			const idToken = await userCred.user.getIdToken();
 
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/auth/sync`, {
+			const res = await apiFetch(`/auth/sync`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',

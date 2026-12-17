@@ -27,8 +27,6 @@ jobs:
 
       - name: Install Dependencies & Build Web Bundle
         env:
-          PUBLIC_API_BASE_URL: https://vibelive-server.onrender.com/api/v1
-          PUBLIC_IMAGEKIT_PUBLIC_KEY: public_MqvMYNptIpmBQAQi2GxGakNqQK0=
           PUBLIC_FIREBASE_API_KEY: AIzaSyBUEwGzDB9MYTjfyRKkDTJplrK5w5Qd9kg
           PUBLIC_FIREBASE_AUTH_DOMAIN: vibelive-8bd0e.firebaseapp.com
           PUBLIC_FIREBASE_DATABASE_URL: https://vibelive-8bd0e-default-rtdb.asia-southeast1.firebasedatabase.app

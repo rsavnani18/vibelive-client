@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth, rtdb } from '#lib/firebase';
 	import { onAuthStateChanged, type User } from 'firebase/auth';
 	import {
@@ -343,8 +343,7 @@
 		(async () => {
 			try {
 				const idToken = await me.getIdToken();
-				const res = await fetch(
-					`${PUBLIC_API_BASE_URL}/users/profile/${encodeURIComponent(target)}`,
+				const res = await apiFetch(`/users/profile/${encodeURIComponent(target)}`,
 					{
 						headers: { Authorization: `Bearer ${idToken}` }
 					}
@@ -601,7 +600,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/messages/send`, {
+			const res = await apiFetch(`/messages/send`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',

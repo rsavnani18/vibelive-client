@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 	import { Loader2 } from '@lucide/svelte';
@@ -40,7 +40,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/user/mpin/toggle`, {
+			const res = await apiFetch(`/user/mpin/toggle`, {
 				method: 'PATCH',
 				headers: {
 					'Content-Type': 'application/json',

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth, db } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import AvatarEditSection from '#lib/components/profile/settings/AvatarEditSection.svelte';
@@ -72,7 +72,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/auth/session`, {
+			const res = await apiFetch(`/auth/session`, {
 				headers: { Authorization: `Bearer ${idToken}` }
 			});
 

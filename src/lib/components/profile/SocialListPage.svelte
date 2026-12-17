@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import type { BackendBadgeStyle } from '#lib/stores/levelBadges.svelte';
@@ -110,7 +110,7 @@
 				params.set('cursor', nextCursor);
 			}
 
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/users/${mode}?${params.toString()}`, {
+			const res = await apiFetch(`/users/${mode}?${params.toString()}`, {
 				headers: {
 					Authorization: `Bearer ${idToken}`
 				}
@@ -213,8 +213,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(
-				`${PUBLIC_API_BASE_URL}/users/${encodeURIComponent(target.uid)}/follow`,
+			const res = await apiFetch(`/users/${encodeURIComponent(target.uid)}/follow`,
 				{
 					method: nextFollow ? 'POST' : 'DELETE',
 					headers: {

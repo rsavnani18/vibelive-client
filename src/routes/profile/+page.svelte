@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth, db, rtdb } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import { syncBackendBadgeStyles } from '#lib/stores/levelBadges.svelte';
@@ -75,7 +75,7 @@
 		try {
 			// Step 1: Verify Firebase ID token & account status with Go Backend
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/auth/session`, {
+			const res = await apiFetch(`/auth/session`, {
 				method: 'GET',
 				headers: {
 					Authorization: `Bearer ${idToken}`

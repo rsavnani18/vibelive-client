@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import {
@@ -156,8 +156,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(
-				`${PUBLIC_API_BASE_URL}/users/profile/${encodeURIComponent(userIdParam)}`,
+			const res = await apiFetch(`/users/profile/${encodeURIComponent(userIdParam)}`,
 				{
 					headers: {
 						Authorization: `Bearer ${idToken}`
@@ -263,8 +262,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(
-				`${PUBLIC_API_BASE_URL}/users/${encodeURIComponent(profile.uid)}/follow`,
+			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/follow`,
 				{
 					method: nextFollow ? 'POST' : 'DELETE',
 					headers: {
@@ -324,8 +322,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(
-				`${PUBLIC_API_BASE_URL}/users/${encodeURIComponent(profile.uid)}/block`,
+			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/block`,
 				{
 					method: 'POST',
 					headers: {
@@ -362,8 +359,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(
-				`${PUBLIC_API_BASE_URL}/users/${encodeURIComponent(profile.uid)}/report`,
+			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/report`,
 				{
 					method: 'POST',
 					headers: {

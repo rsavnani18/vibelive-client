@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import EditTextDialog from '#lib/components/profile/settings/EditTextDialog.svelte';
 	import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
@@ -108,7 +108,7 @@
 		if (!currentUser) throw new Error('Session expired. Please login again.');
 
 		const idToken = await currentUser.getIdToken();
-		const res = await fetch(`${PUBLIC_API_BASE_URL}/user/username`, {
+		const res = await apiFetch(`/user/username`, {
 			method: 'PATCH',
 			headers: {
 				'Content-Type': 'application/json',
@@ -133,7 +133,7 @@
 		if (!currentUser) throw new Error('Session expired. Please login again.');
 
 		const idToken = await currentUser.getIdToken();
-		const res = await fetch(`${PUBLIC_API_BASE_URL}/user/bio`, {
+		const res = await apiFetch(`/user/bio`, {
 			method: 'PATCH',
 			headers: {
 				'Content-Type': 'application/json',

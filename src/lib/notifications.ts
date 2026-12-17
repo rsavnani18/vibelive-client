@@ -1,6 +1,5 @@
 import { goto } from '$app/navigation';
 import {
-	PUBLIC_API_BASE_URL,
 	PUBLIC_FIREBASE_API_KEY,
 	PUBLIC_FIREBASE_APP_ID,
 	PUBLIC_FIREBASE_AUTH_DOMAIN,
@@ -9,13 +8,85 @@ import {
 	PUBLIC_FIREBASE_STORAGE_BUCKET,
 	PUBLIC_FIREBASE_VAPID_KEY
 } from '$app/env/public';
+import { apiFetch } from './apiConfig';
 import { isNativeApp } from './auth';
 import { app, auth } from './firebase';
 
 export type PushPermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
+export interface ForegroundPushBanner {
+	title: string;
+	body: string;
+	route: string;
+	imageUrl?: string;
+	type?: string;
+}
+
+type ForegroundListener = (banner: ForegroundPushBanner) => void;
+
+interface VibeLiveNativeBridge {
+	consumePendingRoute?: () => string;
+}
+
 let activeFcmToken: string | null = null;
 let listenersBound = false;
+let nativeWindowBridgesBound = false;
+let foregroundHandler: ForegroundListener | null = null;
+
+export function setForegroundNotificationHandler(handler: ForegroundListener | null) {
+	foregroundHandler = handler;
+}
+
+function dispatchForegroundBanner(banner: ForegroundPushBanner) {
+	if (typeof window === 'undefined') return;
+	const currentFull = `${window.location.pathname}${window.location.search}`;
+	if (banner.route && currentFull === banner.route) return;
+
+	if (foregroundHandler) {
+		foregroundHandler(banner);
+	}
+}
+
+export function bindNativePushWindowBridges() {
+	if (typeof window === 'undefined' || !isNativeApp() || nativeWindowBridgesBound) return;
+	nativeWindowBridgesBound = true;
+
+	// Fired by MainActivity when a data-only FCM message arrives while app is open
+	window.addEventListener('vibelive:fg-push', (event) => {
+		try {
+			const detail = (event as CustomEvent<string>).detail;
+			if (!detail) return;
+			const parsed = JSON.parse(detail) as Partial<ForegroundPushBanner>;
+			dispatchForegroundBanner({
+				title: parsed.title || 'VibeLive',
+				body: parsed.body || 'New notification',
+				route: parsed.route && parsed.route.startsWith('/') ? parsed.route : '/home',
+				imageUrl: parsed.imageUrl || undefined,
+				type: parsed.type || undefined
+			});
+		} catch {
+			// Ignore malformed event payload
+		}
+	});
+
+	// Fired by MainActivity when user taps notification while app is in background
+	window.addEventListener('vibelive:open-route', (event) => {
+		const route = (event as CustomEvent<string>).detail;
+		if (typeof route === 'string' && route.startsWith('/')) {
+			void goto(route);
+		}
+	});
+}
+
+export function consumeNativePendingRoute(): string | null {
+	if (typeof window === 'undefined' || !isNativeApp()) return null;
+	const bridge = (window as Window & { VibeLiveNative?: VibeLiveNativeBridge }).VibeLiveNative;
+	const route = bridge?.consumePendingRoute?.();
+	if (typeof route === 'string' && route.startsWith('/')) {
+		return route;
+	}
+	return null;
+}
 
 async function syncTokenWithBackend(token: string, platform: 'android' | 'web') {
 	const user = auth.currentUser;
@@ -24,7 +95,7 @@ async function syncTokenWithBackend(token: string, platform: 'android' | 'web') 
 	activeFcmToken = token;
 	try {
 		const idToken = await user.getIdToken();
-		await fetch(`${PUBLIC_API_BASE_URL}/notifications/token`, {
+		await apiFetch('/notifications/token', {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/json',
@@ -45,7 +116,7 @@ export async function unregisterPushToken() {
 	if (!user || !token) return;
 	try {
 		const idToken = await user.getIdToken();
-		await fetch(`${PUBLIC_API_BASE_URL}/notifications/token`, {
+		await apiFetch('/notifications/token', {
 			method: 'DELETE',
 			headers: {
 				'Content-Type': 'application/json',
@@ -58,7 +129,6 @@ export async function unregisterPushToken() {
 	}
 }
 
-// Check current permission without triggering OS popup
 export async function getNotificationPromptStatus(): Promise<PushPermissionState> {
 	if (typeof window === 'undefined') return 'unsupported';
 
@@ -86,7 +156,6 @@ export async function getNotificationPromptStatus(): Promise<PushPermissionState
 	return 'prompt';
 }
 
-// Silently register token if permission is already granted
 export async function initPushNotificationsIfGranted() {
 	if (typeof window === 'undefined' || !auth.currentUser) return;
 	const status = await getNotificationPromptStatus();
@@ -95,7 +164,6 @@ export async function initPushNotificationsIfGranted() {
 	}
 }
 
-// Ask user permission (on button tap) and register token on Web or Android APK
 export async function requestAndInitPushNotifications(): Promise<PushPermissionState> {
 	if (typeof window === 'undefined' || !auth.currentUser) return 'unsupported';
 
@@ -145,9 +213,22 @@ async function initAndroidNativePush(): Promise<PushPermissionState> {
 				}
 			});
 
+			// Fallback listeners in case a notification bypasses the custom service
+			await FirebaseMessaging.addListener('notificationReceived', (event) => {
+				const notif = event.notification;
+				const data = (notif?.data ?? {}) as Record<string, string>;
+				dispatchForegroundBanner({
+					title: notif?.title || data.title || 'VibeLive',
+					body: notif?.body || data.body || 'New notification',
+					route: data.route || '/home',
+					imageUrl: data.image || notif?.image,
+					type: data.type
+				});
+			});
+
 			await FirebaseMessaging.addListener('notificationActionPerformed', (event) => {
 				const data = (event.notification?.data ?? {}) as Record<string, string>;
-				if (data.route) {
+				if (data.route && data.route.startsWith('/')) {
 					void goto(data.route);
 				}
 			});
@@ -217,17 +298,28 @@ async function initWebPush(): Promise<PushPermissionState> {
 			await syncTokenWithBackend(token, 'web');
 		}
 
-		// Show foreground browser notification with app icon when tab is open
 		onMessage(messaging, (payload) => {
 			const data = payload.data ?? {};
 			const targetRoute = data.route || '/home';
+			const title = payload.notification?.title || data.title || 'VibeLive';
+			const body = payload.notification?.body || data.body || '';
+			const imageUrl = data.image || payload.notification?.image;
+
 			const currentFull = `${window.location.pathname}${window.location.search}`;
 			if (currentFull === targetRoute) return;
 
+			dispatchForegroundBanner({
+				title,
+				body,
+				route: targetRoute,
+				imageUrl,
+				type: data.type
+			});
+
 			if (Notification.permission === 'granted') {
-				const n = new Notification(payload.notification?.title || data.title || 'VibeLive', {
-					body: payload.notification?.body || data.body || '',
-					icon: payload.notification?.image || '/vibe-live.webp',
+				const n = new Notification(title, {
+					body,
+					icon: imageUrl || '/vibe-live.webp',
 					tag: data.type || 'vibelive_fg'
 				});
 				n.onclick = () => {

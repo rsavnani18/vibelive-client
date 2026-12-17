@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth, db } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import { onAuthStateChanged } from 'firebase/auth';
@@ -139,7 +139,7 @@
 				params.set('cursor', nextCursor);
 			}
 
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/wallet/beans/ledger?${params.toString()}`, {
+			const res = await apiFetch(`/wallet/beans/ledger?${params.toString()}`, {
 				headers: {
 					Authorization: `Bearer ${idToken}`
 				}
@@ -271,7 +271,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/wallet/beans/exchange`, {
+			const res = await apiFetch(`/wallet/beans/exchange`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',

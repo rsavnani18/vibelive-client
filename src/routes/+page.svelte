@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth, rtdb } from '#lib/firebase';
 	import { isNativeApp, logoutUser } from '#lib/auth';
 	import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -76,7 +76,7 @@
 			}
 
 			if (lat !== null && lng !== null) {
-				await fetch(`${PUBLIC_API_BASE_URL}/user/update-user-location`, {
+				await apiFetch(`/user/update-user-location`, {
 					method: 'POST',
 					headers: {
 						'Content-Type': 'application/json',
@@ -95,7 +95,7 @@
 
 		try {
 			const idToken = await firebaseUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/auth/sync`, {
+			const res = await apiFetch(`/auth/sync`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',

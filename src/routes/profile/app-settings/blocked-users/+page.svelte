@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { apiFetch } from '#lib/apiConfig';
 	import { auth } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import type { BackendBadgeStyle } from '#lib/stores/levelBadges.svelte';
@@ -58,7 +58,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(`${PUBLIC_API_BASE_URL}/users/blocked`, {
+			const res = await apiFetch(`/users/blocked`, {
 				headers: {
 					Authorization: `Bearer ${idToken}`
 				}
@@ -117,8 +117,7 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await fetch(
-				`${PUBLIC_API_BASE_URL}/users/${encodeURIComponent(target.uid)}/block`,
+			const res = await apiFetch(`/users/${encodeURIComponent(target.uid)}/block`,
 				{
 					method: 'DELETE',
 					headers: {
