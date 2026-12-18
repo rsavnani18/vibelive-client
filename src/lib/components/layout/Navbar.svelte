@@ -27,14 +27,14 @@
 </script>
 
 <header
-	class="sticky top-0 z-30 w-full border-b border-pink-300/10 bg-[#220512]/85 px-4 pt-[max(0.85rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-2xl select-none"
+	class="sticky top-0 z-30 w-full border-b border-pink-200/70 bg-white/95 px-4 pt-[max(0.85rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-xl select-none dark:border-pink-300/15 dark:bg-[#220512]/92"
 >
 	<div class="mx-auto flex w-full max-w-[480px] items-center justify-between gap-3">
 		<!-- Left: Horizontal Tabs -->
 		<div
 			role="tablist"
 			aria-label="Party room categories"
-			class="flex min-w-0 flex-1 items-center gap-5 overflow-x-auto no-scrollbar"
+			class="no-scrollbar flex min-w-0 flex-1 items-center gap-5 overflow-x-auto"
 		>
 			{#each tabs as tab, index (tab.id)}
 				{@const active = activeIndex === index}
@@ -47,8 +47,8 @@
 				>
 					<span
 						class="whitespace-nowrap transition-all duration-200 {active
-							? 'text-[17px] font-extrabold tracking-tight text-white drop-shadow-[0_0_12px_rgba(255,46,147,0.45)]'
-							: 'text-[14px] font-semibold text-pink-200/55 hover:text-pink-100/80'}"
+							? 'text-[17px] font-extrabold tracking-tight text-zinc-900 dark:text-white dark:drop-shadow-[0_0_12px_rgba(255,46,147,0.45)]'
+							: 'text-[14px] font-semibold text-zinc-400 hover:text-zinc-700 dark:text-pink-200/55 dark:hover:text-pink-100/80'}"
 					>
 						{tab.label}
 					</span>

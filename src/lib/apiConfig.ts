@@ -1,10 +1,14 @@
 import { isNativeApp } from './auth';
 import { app } from './firebase';
 
+export type AppMode = 'debug' | 'production';
+
 export interface AppRemoteConfig {
 	apiBaseUrl: string;
 	fallbackApiUrls: string[];
 	imagekitPublicKey: string;
+	zegoAppId: string;
+	zegoServerUrl: string;
 	apiTimeoutMs: number;
 	maintenanceMode: boolean;
 	maintenanceMessage: string;
@@ -34,14 +38,8 @@ const NORMAL_FETCH_INTERVAL_MS = 15 * 60 * 1000; // 15 min cache
 const FORCE_REFRESH_COOLDOWN_MS = 60 * 1000; // Avoid Firebase throttling
 const FAILOVER_STATUS_CODES = new Set([402, 429, 502, 503, 504]);
 
-function isLocalDevBackend(): boolean {
-	return typeof window !== 'undefined' && import.meta.env.DEV && !isNativeApp();
-}
-
-function getLocalDevBaseUrl(): string {
-	const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-	return `http://${host}:8080/api/v1`;
-}
+export const APP_MODE: AppMode = __APP_MODE__ === 'debug' ? 'debug' : 'production';
+const IS_DEBUG_MODE = APP_MODE === 'debug';
 
 function normalizeBaseUrl(raw: string): string {
 	const cleaned = raw.trim().replace(/\/+$/, '');
@@ -50,17 +48,40 @@ function normalizeBaseUrl(raw: string): string {
 		cleaned.startsWith('https://') ||
 		cleaned.startsWith('http://localhost') ||
 		cleaned.startsWith('http://127.0.0.1') ||
-		(import.meta.env.DEV && cleaned.startsWith('http://'))
+		(IS_DEBUG_MODE && cleaned.startsWith('http://'))
 	) {
 		return cleaned;
 	}
 	return '';
 }
 
+function normalizeZegoAppId(raw: string): string {
+	return raw.trim().replace(/\D+/g, '');
+}
+
+function normalizeZegoServerUrl(raw: string): string {
+	const cleaned = raw.trim();
+	if (cleaned.startsWith('wss://') || (IS_DEBUG_MODE && cleaned.startsWith('ws://'))) {
+		return cleaned;
+	}
+	return '';
+}
+
+const ENV_API_BASE_URL = normalizeBaseUrl(__DEBUG_API_BASE_URL__);
+const ENV_IMAGEKIT_PUBLIC_KEY = __DEBUG_IMAGEKIT_PUBLIC_KEY__.trim();
+const ENV_ZEGO_APP_ID = normalizeZegoAppId(__DEBUG_ZEGO_APP_ID__);
+const ENV_ZEGO_SERVER_URL = normalizeZegoServerUrl(__DEBUG_ZEGO_SERVER_URL__);
+
+export function isDebugMode(): boolean {
+	return IS_DEBUG_MODE;
+}
+
 const DEFAULT_CONFIG: AppRemoteConfig = {
 	apiBaseUrl: '',
 	fallbackApiUrls: [],
 	imagekitPublicKey: '',
+	zegoAppId: '',
+	zegoServerUrl: '',
 	apiTimeoutMs: 12000,
 	maintenanceMode: false,
 	maintenanceMessage: 'VibeLive is undergoing quick maintenance. Please try again shortly.',
@@ -71,7 +92,16 @@ const DEFAULT_CONFIG: AppRemoteConfig = {
 	updateMessage: 'A new version of VibeLive is available with improvements and fixes.'
 };
 
+const DEBUG_CONFIG: AppRemoteConfig = {
+	...DEFAULT_CONFIG,
+	apiBaseUrl: ENV_API_BASE_URL,
+	imagekitPublicKey: ENV_IMAGEKIT_PUBLIC_KEY,
+	zegoAppId: ENV_ZEGO_APP_ID,
+	zegoServerUrl: ENV_ZEGO_SERVER_URL
+};
+
 function readCachedConfig(): AppRemoteConfig {
+	if (IS_DEBUG_MODE) return { ...DEBUG_CONFIG };
 	if (typeof window === 'undefined') return { ...DEFAULT_CONFIG };
 	try {
 		const raw = localStorage.getItem(CACHE_KEY);
@@ -91,6 +121,14 @@ function readCachedConfig(): AppRemoteConfig {
 			fallbackApiUrls,
 			imagekitPublicKey:
 				typeof parsed.imagekitPublicKey === 'string' ? parsed.imagekitPublicKey.trim() : '',
+			zegoAppId:
+				typeof parsed.zegoAppId === 'string' || typeof parsed.zegoAppId === 'number'
+					? normalizeZegoAppId(String(parsed.zegoAppId))
+					: '',
+			zegoServerUrl:
+				typeof parsed.zegoServerUrl === 'string'
+					? normalizeZegoServerUrl(parsed.zegoServerUrl)
+					: '',
 			apiTimeoutMs,
 			maintenanceMode: Boolean(parsed.maintenanceMode),
 			maintenanceMessage:
@@ -119,7 +157,7 @@ function readCachedConfig(): AppRemoteConfig {
 }
 
 function saveCachedConfig(cfg: AppRemoteConfig) {
-	if (typeof window === 'undefined') return;
+	if (IS_DEBUG_MODE || typeof window === 'undefined') return;
 	try {
 		localStorage.setItem(CACHE_KEY, JSON.stringify(cfg));
 	} catch {
@@ -128,7 +166,7 @@ function saveCachedConfig(cfg: AppRemoteConfig) {
 }
 
 let currentConfig: AppRemoteConfig = readCachedConfig();
-let activeBaseUrl: string = isLocalDevBackend() ? getLocalDevBaseUrl() : currentConfig.apiBaseUrl;
+let activeBaseUrl: string = IS_DEBUG_MODE ? ENV_API_BASE_URL : currentConfig.apiBaseUrl;
 let initPromise: Promise<AppRemoteConfig> | null = null;
 let lastForceRefreshAt = 0;
 
@@ -145,6 +183,7 @@ function parseFallbackList(rawJson: string): string[] {
 }
 
 async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
+	if (IS_DEBUG_MODE) return DEBUG_CONFIG;
 	if (typeof window === 'undefined') return currentConfig;
 
 	try {
@@ -158,6 +197,8 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 			api_base_url: DEFAULT_CONFIG.apiBaseUrl,
 			fallback_api_urls: JSON.stringify(DEFAULT_CONFIG.fallbackApiUrls),
 			imagekit_public_key: DEFAULT_CONFIG.imagekitPublicKey,
+			zego_app_id: DEFAULT_CONFIG.zegoAppId,
+			zego_server_url: DEFAULT_CONFIG.zegoServerUrl,
 			api_timeout_ms: DEFAULT_CONFIG.apiTimeoutMs,
 			maintenance_mode: DEFAULT_CONFIG.maintenanceMode,
 			maintenance_message: DEFAULT_CONFIG.maintenanceMessage,
@@ -175,6 +216,8 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 		const apiBaseUrl = normalizeBaseUrl(getValue(rc, 'api_base_url').asString());
 		const fallbackApiUrls = parseFallbackList(getValue(rc, 'fallback_api_urls').asString());
 		const imagekitPublicKey = getValue(rc, 'imagekit_public_key').asString().trim();
+		const zegoAppId = normalizeZegoAppId(getValue(rc, 'zego_app_id').asString());
+		const zegoServerUrl = normalizeZegoServerUrl(getValue(rc, 'zego_server_url').asString());
 		const rawTimeout = getValue(rc, 'api_timeout_ms').asNumber();
 		const apiTimeoutMs =
 			Number.isFinite(rawTimeout) && rawTimeout >= 3000
@@ -185,6 +228,8 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 			apiBaseUrl: apiBaseUrl || currentConfig.apiBaseUrl,
 			fallbackApiUrls,
 			imagekitPublicKey: imagekitPublicKey || currentConfig.imagekitPublicKey,
+			zegoAppId: zegoAppId || currentConfig.zegoAppId,
+			zegoServerUrl: zegoServerUrl || currentConfig.zegoServerUrl,
 			apiTimeoutMs,
 			maintenanceMode: getValue(rc, 'maintenance_mode').asBoolean(),
 			maintenanceMessage:
@@ -203,9 +248,7 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 		const primaryChanged = next.apiBaseUrl !== currentConfig.apiBaseUrl;
 		currentConfig = next;
 
-		if (isLocalDevBackend()) {
-			activeBaseUrl = getLocalDevBaseUrl();
-		} else if (primaryChanged || !activeBaseUrl) {
+		if (primaryChanged || !activeBaseUrl) {
 			activeBaseUrl = next.apiBaseUrl;
 		}
 		saveCachedConfig(next);
@@ -217,21 +260,21 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 }
 
 export function getAppConfig(): AppRemoteConfig {
-	return currentConfig;
+	return IS_DEBUG_MODE ? DEBUG_CONFIG : currentConfig;
 }
 
 export function getCurrentApiBaseUrl(): string {
-	if (isLocalDevBackend()) {
-		return getLocalDevBaseUrl();
-	}
+	if (IS_DEBUG_MODE) return ENV_API_BASE_URL;
 	return activeBaseUrl || currentConfig.apiBaseUrl;
 }
 
 export function getImageKitPublicKey(): string {
+	if (IS_DEBUG_MODE) return ENV_IMAGEKIT_PUBLIC_KEY;
 	return currentConfig.imagekitPublicKey;
 }
 
 export async function ensureImageKitPublicKey(): Promise<string> {
+	if (IS_DEBUG_MODE) return ENV_IMAGEKIT_PUBLIC_KEY;
 	if (currentConfig.imagekitPublicKey) return currentConfig.imagekitPublicKey;
 	await initRemoteConfig();
 	if (currentConfig.imagekitPublicKey) return currentConfig.imagekitPublicKey;
@@ -239,7 +282,45 @@ export async function ensureImageKitPublicKey(): Promise<string> {
 	return refreshed.imagekitPublicKey;
 }
 
+export function getZegoConfig(): { appId: string; serverUrl: string } {
+	if (IS_DEBUG_MODE) {
+		return { appId: ENV_ZEGO_APP_ID, serverUrl: ENV_ZEGO_SERVER_URL };
+	}
+	return {
+		appId: currentConfig.zegoAppId,
+		serverUrl: currentConfig.zegoServerUrl
+	};
+}
+
+export async function ensureZegoConfig(
+	forceRefresh = false
+): Promise<{ appId: string; serverUrl: string }> {
+	if (IS_DEBUG_MODE) {
+		return { appId: ENV_ZEGO_APP_ID, serverUrl: ENV_ZEGO_SERVER_URL };
+	}
+	if (forceRefresh) {
+		const refreshed = await refreshRemoteConfig(true, true);
+		return {
+			appId: refreshed.zegoAppId,
+			serverUrl: refreshed.zegoServerUrl
+		};
+	}
+	if (currentConfig.zegoAppId) {
+		return getZegoConfig();
+	}
+	await initRemoteConfig();
+	if (currentConfig.zegoAppId) {
+		return getZegoConfig();
+	}
+	const refreshed = await refreshRemoteConfig(true, true);
+	return {
+		appId: refreshed.zegoAppId,
+		serverUrl: refreshed.zegoServerUrl
+	};
+}
+
 export function initRemoteConfig(): Promise<AppRemoteConfig> {
+	if (IS_DEBUG_MODE) return Promise.resolve(DEBUG_CONFIG);
 	if (!initPromise) {
 		initPromise = fetchFromRemoteConfig(false);
 	}
@@ -250,6 +331,7 @@ export async function refreshRemoteConfig(
 	force = false,
 	bypassCooldown = false
 ): Promise<AppRemoteConfig> {
+	if (IS_DEBUG_MODE) return DEBUG_CONFIG;
 	if (force && !bypassCooldown) {
 		const now = Date.now();
 		if (now - lastForceRefreshAt < FORCE_REFRESH_COOLDOWN_MS) {
@@ -261,9 +343,8 @@ export async function refreshRemoteConfig(
 }
 
 function getCandidateBaseUrls(cfg: AppRemoteConfig): string[] {
-	// During local web dev, stay strictly on local Go server
-	if (isLocalDevBackend()) {
-		return [getLocalDevBaseUrl()];
+	if (IS_DEBUG_MODE) {
+		return ENV_API_BASE_URL ? [ENV_API_BASE_URL] : [];
 	}
 
 	const rawList = [activeBaseUrl, cfg.apiBaseUrl, ...cfg.fallbackApiUrls];
@@ -314,19 +395,25 @@ async function fetchWithTimeout(
 	}
 }
 
-/**
- * Centralized API fetch:
- * - Local Web Dev -> http://<hostname>:8080/api/v1
- * - Prod Web & Android APK -> Remote Config api_base_url + fallback_api_urls
- */
 export async function apiFetch(path: string, options: ApiFetchOptions = {}): Promise<Response> {
 	const { retryOnFailover = true, ...init } = options;
 
-	if (!isLocalDevBackend()) {
-		await initRemoteConfig().catch(() => {});
-		if (getCandidateBaseUrls(currentConfig).length === 0) {
-			await refreshRemoteConfig(true, true);
+	// DEBUG MODE: strictly use .env API URL (no Remote Config, no fallback URLs)
+	if (IS_DEBUG_MODE) {
+		if (!ENV_API_BASE_URL) {
+			throw new Error('PUBLIC_API_BASE_URL is missing in .env for debug mode.');
 		}
+		return await fetchWithTimeout(
+			buildTargetUrl(ENV_API_BASE_URL, path),
+			init,
+			DEBUG_CONFIG.apiTimeoutMs
+		);
+	}
+
+	// PRODUCTION MODE: strictly use Remote Config api_base_url + fallback_api_urls
+	await initRemoteConfig().catch(() => {});
+	if (getCandidateBaseUrls(currentConfig).length === 0) {
+		await refreshRemoteConfig(true, true);
 	}
 
 	const method = (init.method || 'GET').toUpperCase();
@@ -353,14 +440,12 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}): Pro
 					currentConfig.apiTimeoutMs
 				);
 
-				if (!isLocalDevBackend() && FAILOVER_STATUS_CODES.has(resp.status) && retryOnFailover) {
+				if (FAILOVER_STATUS_CODES.has(resp.status) && retryOnFailover) {
 					lastResponse = resp;
 					continue;
 				}
 
-				if (!isLocalDevBackend()) {
-					activeBaseUrl = baseUrl;
-				}
+				activeBaseUrl = baseUrl;
 				return resp;
 			} catch (err) {
 				lastError = err;
@@ -376,8 +461,7 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}): Pro
 	const firstHit = await tryCandidates(candidates);
 	if (firstHit) return firstHit;
 
-	// If production endpoints failed, check Remote Config once for a freshly updated URL
-	if (!isLocalDevBackend() && retryOnFailover) {
+	if (retryOnFailover) {
 		const refreshed = await refreshRemoteConfig(true);
 		const freshCandidates = getCandidateBaseUrls(refreshed);
 		const secondHit = await tryCandidates(freshCandidates);
@@ -416,6 +500,7 @@ export async function getApkUpdateState(cfg: AppRemoteConfig = currentConfig): P
 		message: cfg.updateMessage
 	};
 
+	if (IS_DEBUG_MODE) return hidden;
 	if (typeof window === 'undefined' || !isNativeApp()) return hidden;
 	if (!cfg.enableUpdatePopup || !cfg.apkDownloadUrl.startsWith('https://')) return hidden;
 

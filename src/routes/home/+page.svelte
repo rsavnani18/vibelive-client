@@ -2,8 +2,9 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { apiFetch } from '#lib/apiConfig';
-	import { auth } from '#lib/firebase';
+	import { auth, db } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
+	import { isPartyRoomStaleClient, parsePartyRoom, type PartyRoom } from '#lib/party';
 	import Navbar, { type NavTab } from '#lib/components/layout/Navbar.svelte';
 	import HorizontalTabs, { type TabPanel } from '#lib/components/layout/HorizontalTabs.svelte';
 	import BottomNav from '#lib/components/layout/BottomNav.svelte';
@@ -11,8 +12,13 @@
 	import FollowingParty from '#lib/components/home/FollowingParty.svelte';
 	import NearByParty from '#lib/components/home/NearByParty.svelte';
 	import { onAuthStateChanged } from 'firebase/auth';
-	import { Loader2, RefreshCw } from '@lucide/svelte';
+	import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+	import { Haptics, ImpactStyle } from '@capacitor/haptics';
+	import { Radio, RefreshCw } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button';
+
+	const STALE_CLEANUP_COOLDOWN_MS = 60_000;
+	const MAX_CLEANUP_PER_SWEEP = 5;
 
 	interface UserProfile {
 		uid: string;
@@ -40,11 +46,136 @@
 	let isCheckingSession = $state(true);
 	let errorMsg = $state('');
 
+	let rawActiveRooms = $state<PartyRoom[]>([]);
+	let nowTick = $state(Date.now());
+	let roomsLoading = $state(true);
+	let roomsError = $state('');
+	let unsubRooms: (() => void) | null = null;
+
+	const cleanupAttemptedAt = new Map<string, number>();
+
+	let activeRooms = $derived(
+		rawActiveRooms.filter((r) => !isPartyRoomStaleClient(r, nowTick))
+	);
+
+	let myActiveRoom = $derived(
+		user ? activeRooms.find((r) => r.ownerUid === user?.uid && r.isActive) ?? null : null
+	);
+
 	let panels = $derived<TabPanel[]>([
-		{ id: 'popular', component: PopularParty, props: { user } },
-		{ id: 'following', component: FollowingParty, props: { user } },
-		{ id: 'nearby', component: NearByParty, props: { user } }
+		{
+			id: 'popular',
+			component: PopularParty,
+			props: {
+				user,
+				rooms: activeRooms,
+				roomsLoading,
+				roomsError,
+				onRetryRooms: startRoomsListener
+			}
+		},
+		{
+			id: 'following',
+			component: FollowingParty,
+			props: {
+				user,
+				rooms: activeRooms,
+				roomsLoading,
+				roomsError,
+				onRetryRooms: startRoomsListener
+			}
+		},
+		{
+			id: 'nearby',
+			component: NearByParty,
+			props: {
+				user,
+				rooms: activeRooms,
+				roomsLoading,
+				roomsError,
+				onRetryRooms: startRoomsListener
+			}
+		}
 	]);
+
+	function stopRoomsListener() {
+		if (unsubRooms) {
+			unsubRooms();
+			unsubRooms = null;
+		}
+	}
+
+	async function triggerStaleRoomCleanup(rooms: PartyRoom[]) {
+		const currentUser = auth.currentUser;
+		if (!currentUser) return;
+
+		const now = Date.now();
+		const targets = rooms
+			.filter((r) => /^\d{9}$/.test(r.roomId) && isPartyRoomStaleClient(r, now))
+			.filter((r) => {
+				const last = cleanupAttemptedAt.get(r.roomId) ?? 0;
+				return now - last > STALE_CLEANUP_COOLDOWN_MS;
+			})
+			.slice(0, MAX_CLEANUP_PER_SWEEP);
+
+		if (targets.length === 0) return;
+
+		try {
+			const idToken = await currentUser.getIdToken();
+			for (const room of targets) {
+				cleanupAttemptedAt.set(room.roomId, Date.now());
+				void apiFetch('/party/verify-or-close', {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						Authorization: `Bearer ${idToken}`
+					},
+					body: JSON.stringify({ roomId: room.roomId })
+				}).catch(() => {});
+			}
+		} catch {
+			// Best-effort background verification
+		}
+	}
+
+	function startRoomsListener() {
+		stopRoomsListener();
+		roomsLoading = true;
+		roomsError = '';
+
+		const q = query(
+			collection(db, 'party_rooms'),
+			where('isActive', '==', true),
+			limit(100)
+		);
+
+		unsubRooms = onSnapshot(
+			q,
+			(snap) => {
+				const parsed = snap.docs.map((d) =>
+					parsePartyRoom(d.id, d.data() as Record<string, unknown>)
+				);
+				nowTick = Date.now();
+				rawActiveRooms = parsed;
+				roomsLoading = false;
+				roomsError = '';
+				void triggerStaleRoomCleanup(parsed);
+			},
+			() => {
+				roomsError = 'Unable to load live party rooms.';
+				roomsLoading = false;
+			}
+		);
+	}
+
+	async function handlePartyCta() {
+		void Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {});
+		if (myActiveRoom) {
+			await goto(`/party/${myActiveRoom.roomId}`);
+			return;
+		}
+		await goto('/create-party');
+	}
 
 	async function syncSession() {
 		isCheckingSession = true;
@@ -83,6 +214,7 @@
 			}
 
 			user = data.user;
+			startRoomsListener();
 		} catch (err: unknown) {
 			errorMsg =
 				err instanceof Error ? err.message : 'Connection failed. Please check your internet.';
@@ -92,6 +224,13 @@
 	}
 
 	onMount(() => {
+		const staleTimer = setInterval(() => {
+			nowTick = Date.now();
+			if (rawActiveRooms.length > 0) {
+				void triggerStaleRoomCleanup(rawActiveRooms);
+			}
+		}, 15_000);
+
 		const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
 			unsubscribe();
 
@@ -103,24 +242,45 @@
 			await syncSession();
 		});
 
-		return () => unsubscribe();
+		return () => {
+			clearInterval(staleTimer);
+			unsubscribe();
+			stopRoomsListener();
+		};
 	});
 </script>
 
 {#if isCheckingSession}
 	<div
-		class="flex h-dvh w-full items-center justify-center bg-[radial-gradient(circle_at_50%_18%,#5b1030_0%,#2d0717_48%,#130209_100%)] text-white"
+		class="flex h-dvh w-full flex-col bg-[#f8f5fb] text-zinc-900 dark:bg-[radial-gradient(circle_at_50%_18%,#5b1030_0%,#2d0717_48%,#130209_100%)] dark:text-white"
 	>
-		<Loader2 class="h-6 w-6 animate-spin text-[#ff2e93]" />
+		<div
+			class="flex items-center justify-between border-b border-pink-200/70 bg-white/95 px-4 pt-[max(0.85rem,env(safe-area-inset-top))] pb-3 backdrop-blur-xl dark:border-pink-300/15 dark:bg-[#220512]/92"
+		>
+			<div class="flex items-center gap-4">
+				<div class="h-5 w-16 animate-pulse rounded-full bg-pink-200/60 dark:bg-white/15"></div>
+				<div class="h-4 w-16 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
+				<div class="h-4 w-14 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
+			</div>
+			<div class="h-9 w-9 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
+		</div>
+		<div class="mx-auto grid w-full max-w-[480px] grid-cols-2 gap-3 p-4">
+			{#each Array.from({ length: 6 }) as _, i (i)}
+				<div
+					class="aspect-square w-full animate-pulse rounded-[22px] border border-pink-200/70 bg-white/90 shadow-sm dark:border-pink-300/12 dark:bg-[#230613]/90"
+				></div>
+			{/each}
+		</div>
+		<BottomNav />
 	</div>
 {:else if errorMsg && !user}
 	<div
-		class="flex h-dvh w-full flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_18%,#5b1030_0%,#2d0717_48%,#130209_100%)] px-6 text-center text-white"
+		class="flex h-dvh w-full flex-col items-center justify-center bg-[#f8f5fb] px-6 text-center text-zinc-900 dark:bg-[radial-gradient(circle_at_50%_18%,#5b1030_0%,#2d0717_48%,#130209_100%)] dark:text-white"
 	>
 		<div
-			class="w-full max-w-xs rounded-[26px] border border-rose-400/30 bg-[#230613]/92 p-6 shadow-xl backdrop-blur-xl"
+			class="w-full max-w-xs rounded-[26px] border border-rose-300/60 bg-white/95 p-6 shadow-lg backdrop-blur-xl dark:border-rose-400/30 dark:bg-[#230613]/92"
 		>
-			<p class="text-xs font-medium text-rose-200">{errorMsg}</p>
+			<p class="text-xs font-medium text-rose-600 dark:text-rose-200">{errorMsg}</p>
 			<Button
 				type="button"
 				onclick={syncSession}
@@ -133,11 +293,11 @@
 	</div>
 {:else}
 	<div
-		class="relative flex h-dvh w-full flex-col overflow-hidden bg-[radial-gradient(circle_at_50%_14%,#5b1030_0%,#2d0717_48%,#130209_100%)] text-white"
+		class="relative flex h-dvh w-full flex-col overflow-hidden bg-[#f8f5fb] text-zinc-900 dark:bg-[radial-gradient(circle_at_50%_10%,#5b1030_0%,#2d0717_46%,#130209_100%)] dark:text-white"
 	>
-		<!-- Ambient Background Glow -->
+		<!-- Ambient Background Glow (Dark Mode) -->
 		<div
-			class="pointer-events-none absolute top-16 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full bg-[#ff2e93]/18 blur-[75px]"
+			class="pointer-events-none absolute top-16 left-1/2 hidden h-64 w-64 -translate-x-1/2 rounded-full bg-[#ff2e93]/18 blur-[75px] dark:block"
 		></div>
 
 		<!-- Fixed Top Header (Tabs Left + Search Right) -->
@@ -145,6 +305,25 @@
 
 		<!-- Horizontal Swipeable Tab Content -->
 		<HorizontalTabs {panels} bind:activeIndex={activeTabIndex} />
+
+		<!-- Floating Center CTA Above BottomNav -->
+		<div
+			class="pointer-events-none fixed inset-x-0 bottom-[calc(5.35rem+env(safe-area-inset-bottom))] z-[35] flex justify-center px-4 select-none"
+		>
+			<button
+				type="button"
+				onclick={handlePartyCta}
+				class="pointer-events-auto inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-pink-200/40 bg-gradient-to-r from-[#ff2e93] via-[#f42285] to-[#c920a8] px-6 text-xs font-extrabold tracking-[0.12em] text-white uppercase shadow-[0_10px_28px_rgba(255,46,147,0.4),inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:brightness-110 active:scale-95"
+			>
+				{#if myActiveRoom}
+					<span class="h-2 w-2 animate-pulse rounded-full bg-white shadow-[0_0_8px_#fff]"></span>
+					<span>Resume Party</span>
+				{:else}
+					<Radio class="h-4 w-4" />
+					<span>Start Party</span>
+				{/if}
+			</button>
+		</div>
 
 		<!-- Persistent Native Bottom Dock -->
 		<BottomNav />

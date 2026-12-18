@@ -12,7 +12,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 12
 
       - uses: actions/setup-node@v5
         with:
@@ -27,6 +27,7 @@ jobs:
 
       - name: Install Dependencies & Build Web Bundle
         env:
+          PUBLIC_APP_MODE: production
           PUBLIC_FIREBASE_API_KEY: AIzaSyBUEwGzDB9MYTjfyRKkDTJplrK5w5Qd9kg
           PUBLIC_FIREBASE_AUTH_DOMAIN: vibelive-8bd0e.firebaseapp.com
           PUBLIC_FIREBASE_DATABASE_URL: https://vibelive-8bd0e-default-rtdb.asia-southeast1.firebasedatabase.app
@@ -37,6 +38,7 @@ jobs:
           PUBLIC_FIREBASE_VAPID_KEY: BGPj9ZlMpRq0b_XLUjtdgC_PdeM_9ht1mLpJSrRAQGuGNH6-1gyaeFFAXzfXnPOihNPRvMaPuI_fKVgO6sqTvhw
         run: |
           pnpm install --no-frozen-lockfile
+          pnpm check
           pnpm build
           pnpm exec cap sync android
 
