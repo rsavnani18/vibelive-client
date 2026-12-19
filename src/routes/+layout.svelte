@@ -4,6 +4,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import favicon from '#lib/assets/favicon.svg';
+	import PartyPipOverlay from '#lib/components/party/PartyPipOverlay.svelte';
+	import { partySession } from '#lib/stores/partySession.svelte';
 	import { initSessionTheme } from '#lib/stores/theme.svelte';
 	import { auth } from '#lib/firebase';
 	import {
@@ -197,6 +199,7 @@
 				isSignedIn = false;
 				canPromptNotifications = false;
 				closeInAppBanner();
+				partySession.resetAfterSignOut();
 				return;
 			}
 
@@ -465,3 +468,6 @@
 {/if}
 
 {@render children()}
+
+<!-- Global Floating Draggable Party Room PiP -->
+<PartyPipOverlay {currentPath} {isAuthOrLegalRoute} {maintenanceMode} />

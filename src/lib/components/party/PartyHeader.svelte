@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { PartyRoom } from '#lib/party';
-	import { Loader2, Plus, UserRound, Users, X } from '@lucide/svelte';
+	import { Loader2, Minimize2, Plus, UserRound, Users, X } from '@lucide/svelte';
 
 	let {
 		room,
@@ -12,6 +12,7 @@
 		onOpenOwnerProfile,
 		onQuickFollowOwner,
 		onOpenMembers,
+		onMinimize,
 		onOpenExit
 	}: {
 		room: PartyRoom;
@@ -23,6 +24,7 @@
 		onOpenOwnerProfile: () => void;
 		onQuickFollowOwner: () => void;
 		onOpenMembers: () => void;
+		onMinimize: () => void;
 		onOpenExit: () => void;
 	} = $props();
 </script>
@@ -81,16 +83,25 @@
 		{/if}
 	</div>
 
-	<!-- Right Controls: Live Member Count + Exit/End (X) -->
-	<div class="flex shrink-0 items-center gap-2">
+	<!-- Right Controls: Live Member Count + Minimize PiP + Exit/End (X) -->
+	<div class="flex shrink-0 items-center gap-1.5">
 		<button
 			type="button"
 			onclick={onOpenMembers}
 			aria-label="View online members"
-			class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/14 bg-black/40 px-3 text-xs font-extrabold text-white shadow-sm backdrop-blur-xl transition active:scale-95"
+			class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/14 bg-black/40 px-2.5 text-xs font-extrabold text-white shadow-sm backdrop-blur-xl transition active:scale-95"
 		>
 			<Users class="h-3.5 w-3.5 text-fuchsia-400" />
 			<span class="tabular-nums">{totalOnlineCount}</span>
+		</button>
+
+		<button
+			type="button"
+			onclick={onMinimize}
+			aria-label="Minimize to mini room"
+			class="flex h-9 w-9 items-center justify-center rounded-full border border-white/14 bg-black/40 text-purple-100 shadow-sm backdrop-blur-xl transition active:scale-95"
+		>
+			<Minimize2 class="h-4 w-4" strokeWidth={2.2} />
 		</button>
 
 		<button

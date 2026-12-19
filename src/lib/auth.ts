@@ -37,8 +37,14 @@ export async function loginWithMpinCustomToken(customToken: string) {
 	return await signInWithCustomToken(auth, customToken);
 }
 
-// 3. Unified Logout (clears push token + both Native and JS sessions)
+// 3. Unified Logout (clears active party session + push token + both Native and JS sessions)
 export async function logoutUser() {
+	try {
+		const { partySession } = await import('#lib/stores/partySession.svelte');
+		await partySession.cleanupBeforeLogout();
+	} catch {
+		// Best-effort party cleanup before signOut
+	}
 	await unregisterPushToken();
 	if (isNativeApp()) {
 		await FirebaseAuthentication.signOut();
