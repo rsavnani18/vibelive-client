@@ -1,4 +1,4 @@
-import { apiFetch, ensureImageKitPublicKey } from '#lib/apiConfig';
+import { apiFetch, ensureImageKitPublicKey, getCurrentApiBaseUrl } from '#lib/apiConfig';
 import { auth } from '#lib/firebase';
 
 export const PARTY_SOFA_SRC = '/sofa.webp';
@@ -362,7 +362,6 @@ export function parsePartyChatMessage(id: string, raw: unknown): PartyChatMessag
 }
 
 export function sanitizePartyChatText(raw: string): string {
-	// Strip CR/LF & control/bidi chars so text matches database.rules.json single-line regex
 	const cleaned = Array.from(raw)
 		.filter((ch) => {
 			const code = ch.codePointAt(0) ?? 0;
@@ -614,6 +613,12 @@ async function readBlobBytesWithFallbacks(
 
 	const tryReadAll = async (): Promise<ArrayBuffer | null> => {
 		try {
+			return await readViaFileReaderBuffer(blob);
+		} catch (err) {
+			lastErr = describeError(err);
+		}
+
+		try {
 			return await blob.arrayBuffer();
 		} catch (err) {
 			lastErr = describeError(err);
@@ -627,12 +632,6 @@ async function readBlobBytesWithFallbacks(
 
 		try {
 			return await readViaStreamBuffer(blob);
-		} catch (err) {
-			lastErr = describeError(err);
-		}
-
-		try {
-			return await readViaFileReaderBuffer(blob);
 		} catch (err) {
 			lastErr = describeError(err);
 		}
@@ -751,7 +750,7 @@ export async function compressPartyThumbnailFile(
 		const meta = `${source.name || 'unnamed'} | ${source.size}B | ${source.type || 'no-type'}`;
 		const reason = lastErr ? ` [${lastErr}]` : '';
 		throw new Error(
-			`Browser could not read the selected file (${meta})${reason}. Try picking from Files or local gallery.`
+			`Browser could not read this photo (${meta})${reason}. Tap "Choose from Files" below.`
 		);
 	}
 
@@ -805,9 +804,18 @@ export async function uploadPartyThumbnail(
 		throw new Error(ikAuth.error || 'Unable to authorize thumbnail upload.');
 	}
 
-	const publicKey = ikAuth.publicKey || (await ensureImageKitPublicKey());
-	if (!publicKey) {
-		throw new Error('Media upload configuration is incomplete.');
+	const serverPubKey = typeof ikAuth.publicKey === 'string' ? ikAuth.publicKey.trim() : '';
+	const keySource = serverPubKey ? 'server' : 'remote-config';
+	const publicKey = (serverPubKey || (await ensureImageKitPublicKey())).trim();
+	const token = typeof ikAuth.token === 'string' ? ikAuth.token.trim() : '';
+	const signature = typeof ikAuth.signature === 'string' ? ikAuth.signature.trim() : '';
+	const expire =
+		ikAuth.expire !== undefined && ikAuth.expire !== null ? String(ikAuth.expire).trim() : '';
+
+	if (!publicKey || !publicKey.startsWith('public_') || !token || !signature || !expire) {
+		throw new Error(
+			`Media upload auth incomplete (src=${keySource}, hasKey=${Boolean(publicKey)}, hasSig=${Boolean(signature)}).`
+		);
 	}
 
 	const fileName = `party_${currentUser.uid}_${Date.now()}.${ext}`;
@@ -821,9 +829,9 @@ export async function uploadPartyThumbnail(
 	formData.append('fileName', fileName);
 	formData.append('folder', folder);
 	formData.append('publicKey', publicKey);
-	formData.append('signature', ikAuth.signature);
-	formData.append('expire', String(ikAuth.expire));
-	formData.append('token', ikAuth.token);
+	formData.append('signature', signature);
+	formData.append('expire', expire);
+	formData.append('token', token);
 
 	const uploadRes = await fetch('https://upload.imagekit.io/api/v1/files/upload', {
 		method: 'POST',
@@ -831,6 +839,18 @@ export async function uploadPartyThumbnail(
 	});
 	const uploadData = await uploadRes.json().catch(() => ({}));
 	if (!uploadRes.ok || !uploadData.url) {
+		if (uploadRes.status === 401) {
+			let apiHost = 'unknown';
+			try {
+				apiHost = new URL(getCurrentApiBaseUrl()).host;
+			} catch {
+				// Ignore
+			}
+			const keyTag = `${publicKey.slice(0, 12)}...${publicKey.slice(-2)}`;
+			throw new Error(
+				`${uploadData.message || 'ImageKit authentication failed.'} [api=${apiHost}, src=${keySource}, key=${keyTag}]`
+			);
+		}
 		throw new Error(uploadData.message || 'Thumbnail upload failed. Please try again.');
 	}
 

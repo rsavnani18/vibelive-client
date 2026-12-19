@@ -20,7 +20,7 @@
 	import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 	import { onAuthStateChanged } from 'firebase/auth';
 	import { doc, getDoc } from 'firebase/firestore';
-	import { ChevronLeft, Loader2, Plus } from '@lucide/svelte';
+	import { ChevronLeft, FolderOpen, Loader2, Plus } from '@lucide/svelte';
 
 	interface BasicUser {
 		uid: string;
@@ -41,10 +41,12 @@
 	let isUploadingThumb = $state(false);
 	let isStarting = $state(false);
 	let errorMsg = $state('');
+	let showFilesFallback = $state(false);
 	let missingThumbShake = $state(false);
 	let adminSofaFailed = $state(false);
 
 	let fileInputRef = $state<HTMLInputElement | null>(null);
+	let filesFallbackInputRef = $state<HTMLInputElement | null>(null);
 	let useNativePicker = $derived(isNativeApp());
 
 	let isRoomActive = $derived(
@@ -141,10 +143,16 @@
 		return () => unsub();
 	});
 
+	function resetFileInputs() {
+		if (fileInputRef) fileInputRef.value = '';
+		if (filesFallbackInputRef) filesFallbackInputRef.value = '';
+	}
+
 	async function processAndUploadThumbnail(source: File | string) {
 		if (!user || isUploadingThumb) return;
 		isUploadingThumb = true;
 		errorMsg = '';
+		showFilesFallback = false;
 		missingThumbShake = false;
 
 		const prevThumb = thumbnailUrl;
@@ -184,13 +192,15 @@
 			notifyHaptic(NotificationType.Success);
 		} catch (err: unknown) {
 			thumbnailUrl = prevThumb;
-			errorMsg = err instanceof Error ? err.message : 'Thumbnail upload failed.';
+			const msg = err instanceof Error ? err.message : 'Thumbnail upload failed.';
+			errorMsg = msg;
+			if (!useNativePicker && /NotReadableError|could not read/i.test(msg)) {
+				showFilesFallback = true;
+			}
 			notifyHaptic(NotificationType.Error);
 		} finally {
 			isUploadingThumb = false;
-			if (fileInputRef) {
-				fileInputRef.value = '';
-			}
+			resetFileInputs();
 		}
 	}
 
@@ -218,26 +228,40 @@
 	function handleBrowserFileChange(e: Event) {
 		const target = e.currentTarget as HTMLInputElement;
 		const file = target.files?.[0];
-		if (!file) {
-			target.value = '';
+		if (!file || isUploadingThumb || isStarting) {
+			resetFileInputs();
 			return;
 		}
 
-		tapHaptic(ImpactStyle.Light);
-
 		if (!isValidPartyImageFile(file)) {
 			errorMsg = 'Please select a valid image file.';
-			target.value = '';
+			resetFileInputs();
 			return;
 		}
 		if (file.size > PARTY_MAX_IMAGE_BYTES) {
 			errorMsg = 'Image must be under 10 MB.';
-			target.value = '';
+			resetFileInputs();
 			return;
 		}
 
-		// Clear target.value only inside processAndUploadThumbnail's finally block
-		void processAndUploadThumbnail(file);
+		// Start synchronous FileReader inside the change event tick BEFORE mutating DOM/state
+		// (prevents Chrome Android from revoking temporary content:// permissions)
+		const reader = new FileReader();
+		reader.onload = () => {
+			if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
+				void processAndUploadThumbnail(reader.result);
+			} else {
+				void processAndUploadThumbnail(file);
+			}
+		};
+		reader.onerror = () => {
+			void processAndUploadThumbnail(file);
+		};
+		try {
+			reader.readAsDataURL(file);
+		} catch {
+			void processAndUploadThumbnail(file);
+		}
 	}
 
 	function selectLayout(layout: 6 | 9) {
@@ -329,12 +353,21 @@
 		class="pointer-events-none fixed top-12 left-1/2 hidden h-64 w-64 -translate-x-1/2 rounded-full bg-[#ff2e93]/18 blur-[75px] dark:block"
 	></div>
 
+	<!-- Primary Browser Picker (explicit MIME/extensions avoid Android Chrome Photo Picker NotReadableError; never disabled during read) -->
 	<input
 		id="party-thumb-input"
 		bind:this={fileInputRef}
 		type="file"
-		accept="image/*"
-		disabled={isUploadingThumb || isStarting}
+		accept=".jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif"
+		class="sr-only"
+		onchange={handleBrowserFileChange}
+	/>
+
+	<!-- Fallback System Files Picker (no accept filter forces Android DocumentsUI) -->
+	<input
+		id="party-thumb-files-input"
+		bind:this={filesFallbackInputRef}
+		type="file"
 		class="sr-only"
 		onchange={handleBrowserFileChange}
 	/>
@@ -523,9 +556,20 @@
 			</div>
 
 			{#if errorMsg}
-				<p class="px-2 text-center text-xs font-medium break-words text-rose-600 dark:text-rose-300">
-					{errorMsg}
-				</p>
+				<div class="flex flex-col items-center gap-2 px-2 text-center">
+					<p class="text-xs font-medium break-words text-rose-600 dark:text-rose-300">
+						{errorMsg}
+					</p>
+					{#if showFilesFallback && !useNativePicker}
+						<label
+							for="party-thumb-files-input"
+							class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-pink-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[#d81b6f] shadow-xs active:scale-95 dark:border-pink-300/30 dark:bg-white/10 dark:text-pink-200"
+						>
+							<FolderOpen class="h-3.5 w-3.5" />
+							<span>Choose from Files</span>
+						</label>
+					{/if}
+				</div>
 			{/if}
 
 			<!-- Primary Start / Resume Button -->
