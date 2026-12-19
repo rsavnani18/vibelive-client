@@ -107,9 +107,11 @@
 	let fsRoomUnsub: FirestoreUnsubscribe | null = null;
 	let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	let graceTimer: ReturnType<typeof setInterval> | null = null;
+	let guestCheckTimer: ReturnType<typeof setInterval> | null = null;
+	let verifyCloseRetryTimer: ReturnType<typeof setTimeout> | null = null;
 	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 	let seenChatIds = new Set<string>();
-	let verifyCloseFiredForSession = '';
+	let verifyCloseInFlight = false;
 	let intentionallyEnded = false;
 	let redirectingHome = false;
 	let mounted = true;
@@ -193,6 +195,15 @@
 			clearInterval(graceTimer);
 			graceTimer = null;
 		}
+		if (guestCheckTimer) {
+			clearInterval(guestCheckTimer);
+			guestCheckTimer = null;
+		}
+		if (verifyCloseRetryTimer) {
+			clearTimeout(verifyCloseRetryTimer);
+			verifyCloseRetryTimer = null;
+		}
+		verifyCloseInFlight = false;
 	}
 
 	// Instant redirect to /home (Popular tab) whenever host closes the room
@@ -200,6 +211,7 @@
 		if (redirectingHome) return;
 		redirectingHome = true;
 		intentionallyEnded = true;
+		const wasGuest = !isOwner;
 		teardownAudio();
 		clearRealtimeListeners();
 		chatMessages = [];
@@ -211,7 +223,7 @@
 		showGift = false;
 		showSelfSeat = false;
 		miniTarget = null;
-		void goto('/home', { replace: true });
+		void goto(wasGuest ? '/home?ended=1' : '/home', { replace: true });
 	}
 
 	function pushChatLocal(msg: PartyChatMessage) {
@@ -396,10 +408,17 @@
 	}
 
 	async function callVerifyOrCloseOnce(targetRoomId: string, sessionId: string) {
-		if (verifyCloseFiredForSession === sessionId) return;
-		verifyCloseFiredForSession = sessionId;
+		if (verifyCloseInFlight || redirectingHome) return;
+		verifyCloseInFlight = true;
+		if (verifyCloseRetryTimer) {
+			clearTimeout(verifyCloseRetryTimer);
+			verifyCloseRetryTimer = null;
+		}
 		const currentUser = auth.currentUser;
-		if (!currentUser) return;
+		if (!currentUser) {
+			verifyCloseInFlight = false;
+			return;
+		}
 		try {
 			const idToken = await currentUser.getIdToken();
 			const res = await apiFetch('/party/verify-or-close', {
@@ -413,9 +432,22 @@
 			const data = await res.json().catch(() => ({}));
 			if (res.ok && data && data.isActive === false) {
 				redirectRoomEndedToHome();
+				return;
+			}
+			// If server still has remaining grace ms (clock skew), retry automatically right after it expires
+			if (res.ok && data && typeof data.remainingMs === 'number' && data.remainingMs > 0) {
+				const retryDelay = Math.min(Math.max(data.remainingMs + 500, 1000), 15000);
+				verifyCloseRetryTimer = setTimeout(() => {
+					verifyCloseRetryTimer = null;
+					if (!redirectingHome && activeSessionId === sessionId) {
+						void callVerifyOrCloseOnce(targetRoomId, sessionId);
+					}
+				}, retryDelay);
 			}
 		} catch {
-			verifyCloseFiredForSession = '';
+			// Next watcher tick retries
+		} finally {
+			verifyCloseInFlight = false;
 		}
 	}
 
@@ -535,7 +567,7 @@
 
 		const joinServerMs = Date.now() + serverOffsetMs - 200;
 
-		// RTDB meta listener WITH cancelCallback (fires PERMISSION_DENIED instantly when owner ends room!)
+		// RTDB meta listener (delivers isActive=false cleanly AND catches permission revokes)
 		const metaUnsub = onValue(
 			rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/meta`),
 			(snap) => {
@@ -568,7 +600,6 @@
 				}
 			},
 			() => {
-				// Fired immediately when owner closes room and RTDB rules revoke guest read access
 				redirectRoomEndedToHome();
 			}
 		);
@@ -587,7 +618,6 @@
 				}
 			},
 			() => {
-				// Firestore rule denies non-owner read once isActive becomes false -> redirect immediately
 				redirectRoomEndedToHome();
 			}
 		);
@@ -597,6 +627,9 @@
 			(snap) => {
 				if (!snap.exists()) {
 					ownerStatus = null;
+					if (!isRoomOwner && !redirectingHome) {
+						void callVerifyOrCloseOnce(activeRoom.roomId, activeRoom.sessionId);
+					}
 					return;
 				}
 				const v = snap.val() as Record<string, unknown>;
@@ -686,6 +719,24 @@
 		} else {
 			startOwnerGraceWatcher();
 			void loadOwnerFollowStatus(activeRoom.ownerUserId);
+			guestCheckTimer = setInterval(() => {
+				if (redirectingHome || !room) return;
+				void (async () => {
+					try {
+						const metaSnap = await rtdbGet(rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/meta`));
+						if (!metaSnap.exists()) {
+							redirectRoomEndedToHome();
+							return;
+						}
+						const mv = metaSnap.val() as Record<string, unknown>;
+						if (mv.isActive !== true || String(mv.sessionId || '') !== activeRoom.sessionId) {
+							redirectRoomEndedToHome();
+						}
+					} catch {
+						void callVerifyOrCloseOnce(activeRoom.roomId, activeRoom.sessionId);
+					}
+				})();
+			}, 12_000);
 		}
 
 		// Connect real ZegoCloud WebRTC audio room
@@ -822,12 +873,21 @@
 				void audioController.resumeBlockedAudio();
 			}
 		};
+		const handleVisibilityOrOnline = () => {
+			if (document.visibilityState === 'visible' && room && !isOwner && !redirectingHome) {
+				void callVerifyOrCloseOnce(room.roomId, activeSessionId);
+			}
+		};
 		window.addEventListener('pointerdown', resumeOnGesture, { passive: true });
+		document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+		window.addEventListener('online', handleVisibilityOrOnline);
 
 		return () => {
 			mounted = false;
 			unsubAuth();
 			window.removeEventListener('pointerdown', resumeOnGesture);
+			document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+			window.removeEventListener('online', handleVisibilityOrOnline);
 			void handleCleanupOnLeave();
 			if (toastTimer) clearTimeout(toastTimer);
 		};
@@ -1120,6 +1180,9 @@
 				intentionallyEnded = true;
 				teardownAudio();
 				clearRealtimeListeners();
+				await onDisconnect(rtdbRef(rtdb, `party_rooms/${room.roomId}/ownerStatus`))
+					.cancel()
+					.catch(() => {});
 				const currentUser = auth.currentUser;
 				if (currentUser) {
 					const idToken = await currentUser.getIdToken();

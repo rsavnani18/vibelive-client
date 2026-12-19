@@ -12,6 +12,7 @@
 		rooms = [],
 		roomsLoading = true,
 		roomsError = '',
+		refreshNonce = 0,
 		onRetryRooms
 	}: {
 		isActive?: boolean;
@@ -19,6 +20,7 @@
 		rooms?: PartyRoom[];
 		roomsLoading?: boolean;
 		roomsError?: string;
+		refreshNonce?: number;
 		onRetryRooms?: () => void;
 	} = $props();
 
@@ -63,6 +65,12 @@
 	$effect(() => {
 		if (!isActive) return;
 		void fetchNearbyOrder(false);
+	});
+
+	$effect(() => {
+		if (refreshNonce > 0 && isActive) {
+			void fetchNearbyOrder(true);
+		}
 	});
 
 	let sortedRooms = $derived(sortNearbyPartyRooms(rooms, orderedRoomIds));

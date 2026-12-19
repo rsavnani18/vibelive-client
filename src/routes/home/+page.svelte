@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { apiFetch } from '#lib/apiConfig';
 	import { auth, db } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
@@ -45,12 +46,15 @@
 	let user = $state<UserProfile | null>(null);
 	let isCheckingSession = $state(true);
 	let errorMsg = $state('');
+	let statusToast = $state('');
+	let refreshNonce = $state(0);
 
 	let rawActiveRooms = $state<PartyRoom[]>([]);
 	let nowTick = $state(Date.now());
 	let roomsLoading = $state(true);
 	let roomsError = $state('');
 	let unsubRooms: (() => void) | null = null;
+	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const cleanupAttemptedAt = new Map<string, number>();
 
@@ -71,7 +75,8 @@
 				rooms: activeRooms,
 				roomsLoading,
 				roomsError,
-				onRetryRooms: startRoomsListener
+				refreshNonce,
+				onRetryRooms: () => void startRoomsListener()
 			}
 		},
 		{
@@ -82,7 +87,8 @@
 				rooms: activeRooms,
 				roomsLoading,
 				roomsError,
-				onRetryRooms: startRoomsListener
+				refreshNonce,
+				onRetryRooms: () => void startRoomsListener()
 			}
 		},
 		{
@@ -93,10 +99,19 @@
 				rooms: activeRooms,
 				roomsLoading,
 				roomsError,
-				onRetryRooms: startRoomsListener
+				refreshNonce,
+				onRetryRooms: () => void startRoomsListener()
 			}
 		}
 	]);
+
+	function showStatusToast(msg: string) {
+		if (toastTimer) clearTimeout(toastTimer);
+		statusToast = msg;
+		toastTimer = setTimeout(() => {
+			if (statusToast === msg) statusToast = '';
+		}, 2600);
+	}
 
 	function stopRoomsListener() {
 		if (unsubRooms) {
@@ -105,7 +120,7 @@
 		}
 	}
 
-	async function triggerStaleRoomCleanup(rooms: PartyRoom[]) {
+	async function triggerStaleRoomCleanup(rooms: PartyRoom[], force = false) {
 		const currentUser = auth.currentUser;
 		if (!currentUser) return;
 
@@ -113,6 +128,7 @@
 		const targets = rooms
 			.filter((r) => /^\d{9}$/.test(r.roomId) && isPartyRoomStaleClient(r, now))
 			.filter((r) => {
+				if (force) return true;
 				const last = cleanupAttemptedAt.get(r.roomId) ?? 0;
 				return now - last > STALE_CLEANUP_COOLDOWN_MS;
 			})
@@ -122,25 +138,29 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			for (const room of targets) {
-				cleanupAttemptedAt.set(room.roomId, Date.now());
-				void apiFetch('/party/verify-or-close', {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${idToken}`
-					},
-					body: JSON.stringify({ roomId: room.roomId })
-				}).catch(() => {});
-			}
+			await Promise.allSettled(
+				targets.map((room) => {
+					cleanupAttemptedAt.set(room.roomId, Date.now());
+					return apiFetch('/party/verify-or-close', {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+							Authorization: `Bearer ${idToken}`
+						},
+						body: JSON.stringify({ roomId: room.roomId })
+					});
+				})
+			);
 		} catch {
 			// Best-effort background verification
 		}
 	}
 
-	function startRoomsListener() {
+	function startRoomsListener(silent = false): Promise<void> {
 		stopRoomsListener();
-		roomsLoading = true;
+		if (!silent) {
+			roomsLoading = true;
+		}
 		roomsError = '';
 
 		const q = query(
@@ -149,23 +169,46 @@
 			limit(100)
 		);
 
-		unsubRooms = onSnapshot(
-			q,
-			(snap) => {
-				const parsed = snap.docs.map((d) =>
-					parsePartyRoom(d.id, d.data() as Record<string, unknown>)
-				);
-				nowTick = Date.now();
-				rawActiveRooms = parsed;
-				roomsLoading = false;
-				roomsError = '';
-				void triggerStaleRoomCleanup(parsed);
-			},
-			() => {
-				roomsError = 'Unable to load live party rooms.';
-				roomsLoading = false;
-			}
-		);
+		return new Promise((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				resolve();
+			};
+			const safetyTimer = setTimeout(done, 1600);
+
+			unsubRooms = onSnapshot(
+				q,
+				(snap) => {
+					clearTimeout(safetyTimer);
+					const parsed = snap.docs.map((d) =>
+						parsePartyRoom(d.id, d.data() as Record<string, unknown>)
+					);
+					nowTick = Date.now();
+					rawActiveRooms = parsed;
+					roomsLoading = false;
+					roomsError = '';
+					void triggerStaleRoomCleanup(parsed, false);
+					done();
+				},
+				() => {
+					clearTimeout(safetyTimer);
+					roomsError = 'Unable to load live party rooms.';
+					roomsLoading = false;
+					done();
+				}
+			);
+		});
+	}
+
+	async function handlePullRefresh() {
+		nowTick = Date.now();
+		refreshNonce += 1;
+		await Promise.allSettled([
+			triggerStaleRoomCleanup(rawActiveRooms, true),
+			startRoomsListener(true)
+		]);
 	}
 
 	async function handlePartyCta() {
@@ -214,7 +257,7 @@
 			}
 
 			user = data.user;
-			startRoomsListener();
+			void startRoomsListener(false);
 		} catch (err: unknown) {
 			errorMsg =
 				err instanceof Error ? err.message : 'Connection failed. Please check your internet.';
@@ -224,10 +267,21 @@
 	}
 
 	onMount(() => {
+		if (page.url.searchParams.get('ended') === '1') {
+			showStatusToast('Host ended the party room');
+			try {
+				const cleanUrl = new URL(window.location.href);
+				cleanUrl.searchParams.delete('ended');
+				window.history.replaceState(window.history.state, '', cleanUrl.pathname + cleanUrl.search);
+			} catch {
+				// Ignore
+			}
+		}
+
 		const staleTimer = setInterval(() => {
 			nowTick = Date.now();
 			if (rawActiveRooms.length > 0) {
-				void triggerStaleRoomCleanup(rawActiveRooms);
+				void triggerStaleRoomCleanup(rawActiveRooms, false);
 			}
 		}, 15_000);
 
@@ -244,6 +298,7 @@
 
 		return () => {
 			clearInterval(staleTimer);
+			if (toastTimer) clearTimeout(toastTimer);
 			unsubscribe();
 			stopRoomsListener();
 		};
@@ -300,11 +355,19 @@
 			class="pointer-events-none absolute top-16 left-1/2 hidden h-64 w-64 -translate-x-1/2 rounded-full bg-[#ff2e93]/18 blur-[75px] dark:block"
 		></div>
 
+		{#if statusToast}
+			<div
+				class="pointer-events-none fixed top-[calc(4.5rem+env(safe-area-inset-top))] left-1/2 z-50 -translate-x-1/2 rounded-full border border-pink-300/35 bg-[#230613]/95 px-4 py-1.5 text-xs font-bold whitespace-nowrap text-white shadow-xl backdrop-blur-xl"
+			>
+				{statusToast}
+			</div>
+		{/if}
+
 		<!-- Fixed Top Header (Tabs Left + Search Right) -->
 		<Navbar {tabs} bind:activeIndex={activeTabIndex} />
 
-		<!-- Horizontal Swipeable Tab Content -->
-		<HorizontalTabs {panels} bind:activeIndex={activeTabIndex} />
+		<!-- Horizontal Swipeable Tab Content + Pull-to-Refresh -->
+		<HorizontalTabs {panels} bind:activeIndex={activeTabIndex} onRefresh={handlePullRefresh} />
 
 		<!-- Floating Center CTA Above BottomNav -->
 		<div

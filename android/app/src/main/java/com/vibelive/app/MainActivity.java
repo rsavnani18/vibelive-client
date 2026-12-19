@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 
@@ -16,6 +17,10 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     public static final String EXTRA_ROUTE = "vibelive_route";
     public static volatile boolean isActivityResumed = false;
+
+    private static final String[] ALLOWED_ROUTE_PREFIXES = new String[] {
+            "/home", "/messages", "/profile", "/party/", "/u/", "/create-party"
+    };
 
     private volatile String pendingRoute = null;
 
@@ -87,14 +92,43 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private String extractRoute(Intent intent) {
-        if (intent == null) return null;
-        String route = intent.getStringExtra(EXTRA_ROUTE);
-        if (route != null && route.trim().startsWith("/")) {
-            intent.removeExtra(EXTRA_ROUTE);
-            return route.trim();
+    public static String sanitizeInternalRoute(String raw) {
+        if (raw == null) return null;
+        String cleaned = raw.trim();
+        if (cleaned.isEmpty()
+                || cleaned.length() > 256
+                || !cleaned.startsWith("/")
+                || cleaned.startsWith("//")
+                || cleaned.contains("\\")
+                || cleaned.contains("..")
+                || cleaned.contains("\r")
+                || cleaned.contains("\n")
+                || cleaned.contains("\0")) {
+            return null;
+        }
+        try {
+            Uri parsed = Uri.parse("https://vibelive.local" + cleaned);
+            if (!"vibelive.local".equals(parsed.getHost()) || parsed.getUserInfo() != null) {
+                return null;
+            }
+            String path = parsed.getPath();
+            if (path == null) return null;
+            for (String prefix : ALLOWED_ROUTE_PREFIXES) {
+                String slashPrefix = prefix.endsWith("/") ? prefix : prefix + "/";
+                if (path.equals(prefix) || path.startsWith(slashPrefix)) {
+                    return cleaned;
+                }
+            }
+        } catch (Exception ignored) {
         }
         return null;
+    }
+
+    private String extractRoute(Intent intent) {
+        if (intent == null) return null;
+        String raw = intent.getStringExtra(EXTRA_ROUTE);
+        intent.removeExtra(EXTRA_ROUTE);
+        return sanitizeInternalRoute(raw);
     }
 
     private void dispatchRouteToWebView(String route) {

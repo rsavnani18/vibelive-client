@@ -14,6 +14,7 @@
 		rooms = [],
 		roomsLoading = true,
 		roomsError = '',
+		refreshNonce = 0,
 		onRetryRooms
 	}: {
 		isActive?: boolean;
@@ -21,6 +22,7 @@
 		rooms?: PartyRoom[];
 		roomsLoading?: boolean;
 		roomsError?: string;
+		refreshNonce?: number;
 		onRetryRooms?: () => void;
 	} = $props();
 
@@ -29,6 +31,7 @@
 	let followingError = $state('');
 
 	$effect(() => {
+		void refreshNonce;
 		const uid = user?.uid;
 		if (!uid) {
 			followingIds = new Set();

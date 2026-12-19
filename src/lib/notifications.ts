@@ -28,10 +28,58 @@ interface VibeLiveNativeBridge {
 	consumePendingRoute?: () => string;
 }
 
+const ALLOWED_ROUTE_PREFIXES = ['/home', '/messages', '/profile', '/party/', '/u/', '/create-party'];
+
 let activeFcmToken: string | null = null;
 let listenersBound = false;
 let nativeWindowBridgesBound = false;
 let foregroundHandler: ForegroundListener | null = null;
+
+function sanitizeInternalRoute(raw: unknown): string {
+	if (typeof raw !== 'string') return '/home';
+	const cleaned = raw.trim();
+	if (
+		!cleaned ||
+		cleaned.length > 256 ||
+		!cleaned.startsWith('/') ||
+		cleaned.startsWith('//') ||
+		cleaned.includes('\\') ||
+		cleaned.includes('..') ||
+		/[\r\n\0]/.test(cleaned)
+	) {
+		return '/home';
+	}
+	try {
+		const baseOrigin =
+			typeof window !== 'undefined' ? window.location.origin : 'https://vibelive.local';
+		const parsed = new URL(cleaned, baseOrigin);
+		if (parsed.origin !== baseOrigin) return '/home';
+		const pathAllowed = ALLOWED_ROUTE_PREFIXES.some(
+			(prefix) =>
+				parsed.pathname === prefix ||
+				parsed.pathname.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
+		);
+		if (!pathAllowed) return '/home';
+		return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+	} catch {
+		return '/home';
+	}
+}
+
+function sanitizeNotificationImageUrl(raw: unknown): string | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const cleaned = raw.trim();
+	if (!cleaned) return undefined;
+	try {
+		const parsed = new URL(cleaned);
+		if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'ik.imagekit.io') {
+			return parsed.href;
+		}
+	} catch {
+		// Reject invalid or non-ImageKit URLs
+	}
+	return undefined;
+}
 
 export function setForegroundNotificationHandler(handler: ForegroundListener | null) {
 	foregroundHandler = handler;
@@ -39,11 +87,16 @@ export function setForegroundNotificationHandler(handler: ForegroundListener | n
 
 function dispatchForegroundBanner(banner: ForegroundPushBanner) {
 	if (typeof window === 'undefined') return;
+	const safeRoute = sanitizeInternalRoute(banner.route);
 	const currentFull = `${window.location.pathname}${window.location.search}`;
-	if (banner.route && currentFull === banner.route) return;
+	if (safeRoute && currentFull === safeRoute) return;
 
 	if (foregroundHandler) {
-		foregroundHandler(banner);
+		foregroundHandler({
+			...banner,
+			route: safeRoute,
+			imageUrl: sanitizeNotificationImageUrl(banner.imageUrl)
+		});
 	}
 }
 
@@ -60,8 +113,8 @@ export function bindNativePushWindowBridges() {
 			dispatchForegroundBanner({
 				title: parsed.title || 'VibeLive',
 				body: parsed.body || 'New notification',
-				route: parsed.route && parsed.route.startsWith('/') ? parsed.route : '/home',
-				imageUrl: parsed.imageUrl || undefined,
+				route: sanitizeInternalRoute(parsed.route),
+				imageUrl: sanitizeNotificationImageUrl(parsed.imageUrl),
 				type: parsed.type || undefined
 			});
 		} catch {
@@ -71,9 +124,9 @@ export function bindNativePushWindowBridges() {
 
 	// Fired by MainActivity when user taps notification while app is in background
 	window.addEventListener('vibelive:open-route', (event) => {
-		const route = (event as CustomEvent<string>).detail;
-		if (typeof route === 'string' && route.startsWith('/')) {
-			void goto(route);
+		const rawRoute = (event as CustomEvent<string>).detail;
+		if (typeof rawRoute === 'string' && rawRoute.trim() !== '') {
+			void goto(sanitizeInternalRoute(rawRoute));
 		}
 	});
 }
@@ -81,9 +134,9 @@ export function bindNativePushWindowBridges() {
 export function consumeNativePendingRoute(): string | null {
 	if (typeof window === 'undefined' || !isNativeApp()) return null;
 	const bridge = (window as Window & { VibeLiveNative?: VibeLiveNativeBridge }).VibeLiveNative;
-	const route = bridge?.consumePendingRoute?.();
-	if (typeof route === 'string' && route.startsWith('/')) {
-		return route;
+	const rawRoute = bridge?.consumePendingRoute?.();
+	if (typeof rawRoute === 'string' && rawRoute.trim() !== '') {
+		return sanitizeInternalRoute(rawRoute);
 	}
 	return null;
 }
@@ -220,16 +273,16 @@ async function initAndroidNativePush(): Promise<PushPermissionState> {
 				dispatchForegroundBanner({
 					title: notif?.title || data.title || 'VibeLive',
 					body: notif?.body || data.body || 'New notification',
-					route: data.route || '/home',
-					imageUrl: data.image || notif?.image,
+					route: sanitizeInternalRoute(data.route),
+					imageUrl: sanitizeNotificationImageUrl(data.image || notif?.image),
 					type: data.type
 				});
 			});
 
 			await FirebaseMessaging.addListener('notificationActionPerformed', (event) => {
 				const data = (event.notification?.data ?? {}) as Record<string, string>;
-				if (data.route && data.route.startsWith('/')) {
-					void goto(data.route);
+				if (data.route) {
+					void goto(sanitizeInternalRoute(data.route));
 				}
 			});
 		}
@@ -265,7 +318,7 @@ async function initWebPush(): Promise<PushPermissionState> {
 			listenersBound = true;
 			navigator.serviceWorker.addEventListener('message', (event) => {
 				if (event.data?.type === 'VIBELIVE_NAVIGATE' && typeof event.data.route === 'string') {
-					void goto(event.data.route);
+					void goto(sanitizeInternalRoute(event.data.route));
 				}
 			});
 		}
@@ -300,10 +353,10 @@ async function initWebPush(): Promise<PushPermissionState> {
 
 		onMessage(messaging, (payload) => {
 			const data = payload.data ?? {};
-			const targetRoute = data.route || '/home';
+			const targetRoute = sanitizeInternalRoute(data.route);
 			const title = payload.notification?.title || data.title || 'VibeLive';
 			const body = payload.notification?.body || data.body || '';
-			const imageUrl = data.image || payload.notification?.image;
+			const imageUrl = sanitizeNotificationImageUrl(data.image || payload.notification?.image);
 
 			const currentFull = `${window.location.pathname}${window.location.search}`;
 			if (currentFull === targetRoute) return;

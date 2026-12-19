@@ -28,6 +28,7 @@ import com.google.firebase.messaging.RemoteMessage;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -35,14 +36,19 @@ import java.util.Map;
 
 public class VibeLiveMessagingService extends FirebaseMessagingService {
 
+    private static final String ALLOWED_IMAGE_HOST = "ik.imagekit.io";
+    private static final int MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB cap
+    private static final int MAX_AVATAR_DIMENSION = 4096;
+    private static final int TARGET_AVATAR_PX = 160;
+
     @Override
     public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
         Map<String, String> data = remoteMessage.getData();
 
         String title = valueOrEmpty(data.get("title"));
         String body = valueOrEmpty(data.get("body"));
-        String route = valueOrEmpty(data.get("route"));
-        String imageUrl = valueOrEmpty(data.get("image"));
+        String route = MainActivity.sanitizeInternalRoute(valueOrEmpty(data.get("route")));
+        String imageUrl = sanitizeImageKitUrl(valueOrEmpty(data.get("image")));
         String type = valueOrEmpty(data.get("type"));
         String channelId = valueOrEmpty(data.get("channelId"));
         String senderUserId = valueOrEmpty(data.get("senderUserId"));
@@ -55,7 +61,7 @@ public class VibeLiveMessagingService extends FirebaseMessagingService {
 
         if (title.isEmpty() && body.isEmpty()) return;
         if (title.isEmpty()) title = "VibeLive";
-        if (route.isEmpty() || !route.startsWith("/")) route = "/home";
+        if (route == null) route = "/home";
         if (channelId.isEmpty()) channelId = "messages";
 
         // If app is actively open and screen is unlocked, show the in-app heads-up banner
@@ -97,7 +103,7 @@ public class VibeLiveMessagingService extends FirebaseMessagingService {
         int requestCode = route.hashCode() & 0x7fffffff;
         PendingIntent pendingIntent = PendingIntent.getActivity(this, requestCode, launchIntent, pendingFlags);
 
-        Bitmap circularAvatar = imageUrl.startsWith("https://") ? downloadCircularBitmap(imageUrl) : null;
+        Bitmap circularAvatar = !imageUrl.isEmpty() ? downloadCircularBitmap(imageUrl) : null;
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
                 .setSmallIcon(R.drawable.ic_stat_notification)
@@ -155,20 +161,74 @@ public class VibeLiveMessagingService extends FirebaseMessagingService {
         nm.createNotificationChannel(channel);
     }
 
+    private String sanitizeImageKitUrl(String rawUrl) {
+        if (rawUrl.isEmpty() || rawUrl.length() > 1024) return "";
+        try {
+            URL url = new URL(rawUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return "";
+            String host = url.getHost();
+            if (host == null || !host.equalsIgnoreCase(ALLOWED_IMAGE_HOST)) return "";
+            if (url.getUserInfo() != null) return "";
+            return rawUrl;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
     private Bitmap downloadCircularBitmap(String urlString) {
         HttpURLConnection conn = null;
         InputStream stream = null;
         try {
             URL url = new URL(urlString);
+            if (!"https".equalsIgnoreCase(url.getProtocol())
+                    || url.getHost() == null
+                    || !url.getHost().equalsIgnoreCase(ALLOWED_IMAGE_HOST)) {
+                return null;
+            }
+
             conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(4000);
             conn.setDoInput(true);
             conn.connect();
+
             if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) return null;
+            int contentLen = conn.getContentLength();
+            if (contentLen > MAX_AVATAR_BYTES) return null;
 
             stream = conn.getInputStream();
-            Bitmap raw = BitmapFactory.decodeStream(stream);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = stream.read(buf)) != -1) {
+                total += read;
+                if (total > MAX_AVATAR_BYTES) return null;
+                baos.write(buf, 0, read);
+            }
+            byte[] imageBytes = baos.toByteArray();
+            if (imageBytes.length == 0) return null;
+
+            // Decode bounds first to prevent OOM from huge image dimensions
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0
+                    || opts.outWidth > MAX_AVATAR_DIMENSION
+                    || opts.outHeight > MAX_AVATAR_DIMENSION) {
+                return null;
+            }
+
+            int sampleSize = 1;
+            int minSide = Math.min(opts.outWidth, opts.outHeight);
+            while ((minSide / (sampleSize * 2)) >= TARGET_AVATAR_PX) {
+                sampleSize *= 2;
+            }
+
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sampleSize;
+            Bitmap raw = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, opts);
             if (raw == null) return null;
 
             int size = Math.min(raw.getWidth(), raw.getHeight());
@@ -176,7 +236,7 @@ public class VibeLiveMessagingService extends FirebaseMessagingService {
             int y = (raw.getHeight() - size) / 2;
 
             Bitmap square = Bitmap.createBitmap(raw, x, y, size, size);
-            Bitmap scaled = Bitmap.createScaledBitmap(square, 160, 160, true);
+            Bitmap scaled = Bitmap.createScaledBitmap(square, TARGET_AVATAR_PX, TARGET_AVATAR_PX, true);
             Bitmap circular = toCircularBitmap(scaled);
 
             if (square != raw && square != scaled) square.recycle();
