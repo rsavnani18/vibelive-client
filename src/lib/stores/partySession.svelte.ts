@@ -3,6 +3,12 @@ import { apiFetch } from '#lib/apiConfig';
 import { auth, db, rtdb } from '#lib/firebase';
 import { PartyAudioController } from '#lib/partyAudio';
 import {
+	PARTY_REACTION_COOLDOWN_MS,
+	PARTY_REACTION_DURATION_MS,
+	isValidPartyEmojiId,
+	type PartySeatReaction
+} from '#lib/partyEmojis';
+import {
 	PARTY_CHAT_COOLDOWN_MS,
 	PARTY_HEARTBEAT_INTERVAL_MS,
 	PARTY_OWNER_GRACE_MS,
@@ -65,6 +71,7 @@ class PartySessionStore {
 
 	seatLayout = $state<6 | 9>(6);
 	rawSeatsMap = $state<Record<string, PartySeatState>>({});
+	seatReactions = $state<Record<string, PartySeatReaction>>({});
 	membersMap = $state<Record<string, PartyPresenceState>>({});
 	ownerStatus = $state<PartyOwnerStatus | null>(null);
 	ownerOfflineRemSec = $state(0);
@@ -112,13 +119,18 @@ class PartySessionStore {
 	private audioController: PartyAudioController | null = null;
 	private serverOffsetMs = 0;
 	private lastChatSentAt = 0;
+	private lastReactionSentAt = 0;
+	private lastPresenceHealAt = 0;
 	private rtdbUnsubs: RtdbUnsubscribe[] = [];
 	private fsRoomUnsub: FirestoreUnsubscribe | null = null;
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private graceTimer: ReturnType<typeof setInterval> | null = null;
 	private guestCheckTimer: ReturnType<typeof setInterval> | null = null;
 	private verifyCloseRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	private presenceHealTimer: ReturnType<typeof setTimeout> | null = null;
 	private toastTimer: ReturnType<typeof setTimeout> | null = null;
+	private reactionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private seenReactionSigs = new Map<string, string>();
 	private seenChatIds = new Set<string>();
 	private verifyCloseInFlight = false;
 	private intentionallyEnded = false;
@@ -138,10 +150,15 @@ class PartySessionStore {
 			typeof document !== 'undefined' &&
 			document.visibilityState === 'visible' &&
 			this.room &&
-			!this.isOwner &&
-			!this.handlingRemoteEnd
+			!this.handlingRemoteEnd &&
+			!this.intentionallyEnded
 		) {
-			void this.callVerifyOrCloseOnce(this.room.roomId, this.activeSessionId);
+			if (this.myProfileSnap && !this.membersMap[this.myProfileSnap.uid]) {
+				void this.restoreMyPresence(this.isOwner);
+			}
+			if (!this.isOwner) {
+				void this.callVerifyOrCloseOnce(this.room.roomId, this.activeSessionId);
+			}
 		}
 	};
 
@@ -167,6 +184,28 @@ class PartySessionStore {
 		this.toastTimer = setTimeout(() => {
 			if (this.toastMsg === msg) this.toastMsg = '';
 		}, 2500);
+	}
+
+	private clearReactionForSeat(seatKey: string) {
+		const timer = this.reactionTimers.get(seatKey);
+		if (timer) {
+			clearTimeout(timer);
+			this.reactionTimers.delete(seatKey);
+		}
+		if (this.seatReactions[seatKey]) {
+			const next = { ...this.seatReactions };
+			delete next[seatKey];
+			this.seatReactions = next;
+		}
+	}
+
+	private clearAllReactions() {
+		for (const timer of this.reactionTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.reactionTimers.clear();
+		this.seenReactionSigs.clear();
+		this.seatReactions = {};
 	}
 
 	private syncAudioMicState() {
@@ -220,6 +259,11 @@ class PartySessionStore {
 			clearTimeout(this.verifyCloseRetryTimer);
 			this.verifyCloseRetryTimer = null;
 		}
+		if (this.presenceHealTimer) {
+			clearTimeout(this.presenceHealTimer);
+			this.presenceHealTimer = null;
+		}
+		this.clearAllReactions();
 		this.verifyCloseInFlight = false;
 	}
 
@@ -236,6 +280,7 @@ class PartySessionStore {
 		this.ownerOfflineRemSec = 0;
 		this.chatMessages = [];
 		this.seenChatIds.clear();
+		this.lastReactionSentAt = 0;
 		this.ownerFollowLoaded = false;
 		this.isFollowingOwner = false;
 		this.isFollowingOwnerBusy = false;
@@ -285,6 +330,68 @@ class PartySessionStore {
 		if (typeof snap.richLevel === 'number') payload.richLevel = snap.richLevel;
 		if (typeof snap.charmLevel === 'number') payload.charmLevel = snap.charmLevel;
 		return payload;
+	}
+
+	private async restoreMyPresence(forceOwnerStatus = false): Promise<boolean> {
+		if (
+			!this.room ||
+			!this.myProfileSnap ||
+			!this.activeSessionId ||
+			this.handlingRemoteEnd ||
+			this.intentionallyEnded
+		) {
+			return false;
+		}
+
+		const rid = this.room.roomId;
+		const sid = this.activeSessionId;
+		const snap = this.myProfileSnap;
+		const isRoomOwner = this.isOwner;
+		const role: 'owner' | 'speaker' | 'audience' = isRoomOwner
+			? 'owner'
+			: this.mySeat || this.previousMySeatKey
+				? 'speaker'
+				: 'audience';
+
+		const myPresenceRef = rtdbRef(rtdb, `party_rooms/${rid}/presence/${snap.uid}`);
+		this.lastPresenceHealAt = Date.now();
+
+		try {
+			await onDisconnect(myPresenceRef)
+				.remove()
+				.catch(() => {});
+			try {
+				await rtdbSet(myPresenceRef, this.buildPresencePayload(snap, role));
+			} catch {
+				if (role === 'speaker') {
+					await rtdbSet(myPresenceRef, this.buildPresencePayload(snap, 'audience'));
+				} else {
+					return false;
+				}
+			}
+
+			if (isRoomOwner && forceOwnerStatus) {
+				const ownerStatusRef = rtdbRef(rtdb, `party_rooms/${rid}/ownerStatus`);
+				await onDisconnect(ownerStatusRef)
+					.set({
+						online: false,
+						lastSeen: rtdbTimestamp(),
+						offlineAt: rtdbTimestamp(),
+						sessionId: sid
+					})
+					.catch(() => {});
+				await rtdbSet(ownerStatusRef, {
+					online: true,
+					lastSeen: rtdbTimestamp(),
+					offlineAt: 0,
+					sessionId: sid
+				}).catch(() => {});
+			}
+
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	private buildSeatOccupantPayload(
@@ -539,6 +646,7 @@ class PartySessionStore {
 				);
 				if (curSeatSnap.exists() && typeof curSeatSnap.val() === 'string') {
 					initialRole = 'speaker';
+					this.previousMySeatKey = curSeatSnap.val();
 				}
 			} catch {
 				// Default audience
@@ -548,6 +656,7 @@ class PartySessionStore {
 		const myPresenceRef = rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/presence/${uid}`);
 		await onDisconnect(myPresenceRef).remove();
 		await rtdbSet(myPresenceRef, this.buildPresencePayload(snapObj, initialRole));
+		this.lastPresenceHealAt = Date.now();
 
 		if (isRoomOwner) {
 			const ownerStatusRef = rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/ownerStatus`);
@@ -603,6 +712,28 @@ class PartySessionStore {
 		} catch {
 			// Fallback to live listener below if initial one-shot read fails transiently
 		}
+
+		// Auto-restore presence + onDisconnect whenever RTDB WebSocket reconnects after a mobile network blip
+		let sawRtdbDisconnect = false;
+		const connectedUnsub = onValue(rtdbRef(rtdb, '.info/connected'), (snap) => {
+			const connected = snap.val() === true;
+			if (!connected) {
+				sawRtdbDisconnect = true;
+				return;
+			}
+			if (!sawRtdbDisconnect) return;
+			sawRtdbDisconnect = false;
+			if (
+				mySeq !== this.joinSeq ||
+				this.handlingRemoteEnd ||
+				this.intentionallyEnded ||
+				!this.room ||
+				this.room.roomId !== activeRoom.roomId
+			) {
+				return;
+			}
+			void this.restoreMyPresence(true);
+		});
 
 		const metaUnsub = onValue(
 			metaRef,
@@ -707,16 +838,40 @@ class PartySessionStore {
 			rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/presence`),
 			(snap) => {
 				const raw = snap.val() as Record<string, unknown> | null;
-				if (!raw) {
-					this.membersMap = {};
-					return;
-				}
 				const next: Record<string, PartyPresenceState> = {};
-				for (const [k, v] of Object.entries(raw)) {
-					const parsed = parsePartyPresence(k, v);
-					if (parsed) next[k] = parsed;
+				if (raw) {
+					for (const [k, v] of Object.entries(raw)) {
+						const parsed = parsePartyPresence(k, v);
+						if (parsed) next[k] = parsed;
+					}
 				}
 				this.membersMap = next;
+
+				if (next[uid]) {
+					if (this.presenceHealTimer) {
+						clearTimeout(this.presenceHealTimer);
+						this.presenceHealTimer = null;
+					}
+				} else if (
+					!this.handlingRemoteEnd &&
+					!this.intentionallyEnded &&
+					mySeq === this.joinSeq &&
+					!this.presenceHealTimer
+				) {
+					// Debounced self-heal if onDisconnect stripped our presence during a brief socket flap
+					this.presenceHealTimer = setTimeout(() => {
+						this.presenceHealTimer = null;
+						if (
+							!this.membersMap[uid] &&
+							!this.handlingRemoteEnd &&
+							!this.intentionallyEnded &&
+							mySeq === this.joinSeq &&
+							Date.now() - this.lastPresenceHealAt > 2000
+						) {
+							void this.restoreMyPresence(isRoomOwner);
+						}
+					}, 650);
+				}
 			},
 			() => {
 				this.handleRoomEndedRemotely();
@@ -730,7 +885,13 @@ class PartySessionStore {
 				const next: Record<string, PartySeatState> = {};
 				for (let i = 1; i <= 9; i++) {
 					const key = `seat_${i}`;
-					next[key] = parsePartySeat(i, raw?.[key]);
+					const parsedSeat = parsePartySeat(i, raw?.[key]);
+					next[key] = parsedSeat;
+					// Immediately clear any active reaction if the seat occupant changed or left
+					const activeReaction = this.seatReactions[key];
+					if (activeReaction && (!parsedSeat.uid || parsedSeat.uid !== activeReaction.uid)) {
+						this.clearReactionForSeat(key);
+					}
 				}
 				this.rawSeatsMap = next;
 				this.syncAudioMicState();
@@ -738,6 +899,88 @@ class PartySessionStore {
 			() => {
 				this.handleRoomEndedRemotely();
 			}
+		);
+
+		const reactionsUnsub = onValue(
+			rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/seat_reactions`),
+			(snap) => {
+				const raw = snap.val() as Record<string, unknown> | null;
+				if (!raw) return;
+
+				const estNow = Date.now() + this.serverOffsetMs;
+				for (const [seatKey, val] of Object.entries(raw)) {
+					if (!/^seat_[1-9]$/.test(seatKey) || !val || typeof val !== 'object') continue;
+					const r = val as Record<string, unknown>;
+					const rUid = typeof r.uid === 'string' ? r.uid.trim() : '';
+					const emojiId = typeof r.emojiId === 'string' ? r.emojiId.trim() : '';
+					const sessionId = typeof r.sessionId === 'string' ? r.sessionId.trim() : '';
+					const createdAt = Number(r.createdAt ?? 0);
+
+					if (
+						!rUid ||
+						!isValidPartyEmojiId(emojiId) ||
+						sessionId !== activeRoom.sessionId ||
+						!Number.isFinite(createdAt) ||
+						createdAt <= 0
+					) {
+						continue;
+					}
+
+					const sig = `${rUid}:${emojiId}:${createdAt}`;
+					if (this.seenReactionSigs.get(seatKey) === sig) continue;
+
+					// Ignore RTDB serverTimestamp confirmation of the exact same write so Lottie never flickers/restarts
+					const existing = this.seatReactions[seatKey];
+					if (
+						existing &&
+						existing.uid === rUid &&
+						existing.emojiId === emojiId &&
+						Math.abs(createdAt - existing.createdAt) < 1000
+					) {
+						this.seenReactionSigs.set(seatKey, sig);
+						continue;
+					}
+
+					const ageMs = estNow - createdAt;
+					this.seenReactionSigs.set(seatKey, sig);
+
+					// Ignore stale reactions from earlier in the session
+					if (ageMs > PARTY_REACTION_DURATION_MS + 1000) {
+						continue;
+					}
+
+					const durationMs =
+						ageMs < 0
+							? PARTY_REACTION_DURATION_MS
+							: Math.max(700, Math.min(PARTY_REACTION_DURATION_MS, PARTY_REACTION_DURATION_MS - ageMs));
+
+					const prevTimer = this.reactionTimers.get(seatKey);
+					if (prevTimer) clearTimeout(prevTimer);
+
+					this.seatReactions = {
+						...this.seatReactions,
+						[seatKey]: {
+							seatKey,
+							uid: rUid,
+							emojiId,
+							sessionId,
+							createdAt
+						}
+					};
+
+					const timer = setTimeout(() => {
+						this.reactionTimers.delete(seatKey);
+						const cur = this.seatReactions[seatKey];
+						if (cur && cur.createdAt === createdAt && cur.uid === rUid) {
+							const updated = { ...this.seatReactions };
+							delete updated[seatKey];
+							this.seatReactions = updated;
+						}
+					}, durationMs);
+					this.reactionTimers.set(seatKey, timer);
+				}
+			},
+			() => {}
 		);
 
 		const mySeatUnsub = onValue(
@@ -770,10 +1013,12 @@ class PartySessionStore {
 		);
 
 		this.rtdbUnsubs.push(
+			connectedUnsub,
 			metaUnsub,
 			ownerStatusUnsub,
 			presenceUnsub,
 			seatsUnsub,
+			reactionsUnsub,
 			mySeatUnsub,
 			chatUnsub
 		);
@@ -1030,6 +1275,64 @@ class PartySessionStore {
 		this.resetRoomState();
 	}
 
+	async sendSeatReaction(emojiId: string): Promise<boolean> {
+		if (
+			!this.room ||
+			!this.mySeat ||
+			!this.myUid ||
+			!this.activeSessionId ||
+			this.handlingRemoteEnd ||
+			!isValidPartyEmojiId(emojiId)
+		) {
+			return false;
+		}
+
+		const nowMs = Date.now();
+		if (nowMs - this.lastReactionSentAt < PARTY_REACTION_COOLDOWN_MS) {
+			this.showToast('Wait a moment');
+			return false;
+		}
+
+		const rid = this.room.roomId;
+		const sid = this.activeSessionId;
+		const uid = this.myUid;
+		const seatKey = `seat_${this.mySeat.seatNumber}`;
+
+		const writeReaction = async () => {
+			await rtdbSet(rtdbRef(rtdb, `party_rooms/${rid}/seat_reactions/${seatKey}`), {
+				uid,
+				emojiId,
+				sessionId: sid,
+				createdAt: rtdbTimestamp()
+			});
+		};
+
+		try {
+			if (!this.membersMap[uid]) {
+				await this.restoreMyPresence(this.isOwner);
+			}
+
+			try {
+				await writeReaction();
+			} catch {
+				if (this.handlingRemoteEnd || this.intentionallyEnded || !this.room || !this.mySeat) {
+					throw new Error('Cannot send reaction');
+				}
+				await this.restoreMyPresence(this.isOwner);
+				await new Promise((r) => setTimeout(r, 200));
+				await writeReaction();
+			}
+
+			this.lastReactionSentAt = Date.now();
+			tapHaptic(ImpactStyle.Light);
+			return true;
+		} catch {
+			notifyHaptic(NotificationType.Error);
+			this.showToast('Could not play emoji');
+			return false;
+		}
+	}
+
 	async sendChat(rawDraft: string): Promise<boolean> {
 		if (
 			!this.room ||
@@ -1050,24 +1353,47 @@ class PartySessionStore {
 			return false;
 		}
 
-		this.isSendingChat = true;
-		try {
-			const msgRef = rtdbPush(rtdbRef(rtdb, `party_rooms/${this.room.roomId}/chat`));
+		const rid = this.room.roomId;
+		const sid = this.activeSessionId;
+		const snap = this.myProfileSnap;
+
+		const writeMessage = async () => {
+			const msgRef = rtdbPush(rtdbRef(rtdb, `party_rooms/${rid}/chat`));
 			if (!msgRef.key) throw new Error('Unable to create message');
 
-			await rtdbUpdate(rtdbRef(rtdb, `party_rooms/${this.room.roomId}`), {
-				[`chat_rate/${this.myProfileSnap.uid}`]: rtdbTimestamp(),
+			await rtdbUpdate(rtdbRef(rtdb, `party_rooms/${rid}`), {
+				[`chat_rate/${snap.uid}`]: rtdbTimestamp(),
 				[`chat/${msgRef.key}`]: {
 					type: 'text',
-					sessionId: this.activeSessionId,
-					senderUid: this.myProfileSnap.uid,
-					senderUserId: this.myProfileSnap.userId,
-					senderName: this.myProfileSnap.username,
-					senderRichLevel: Number(this.myProfileSnap.richLevel ?? 0),
+					sessionId: sid,
+					senderUid: snap.uid,
+					senderUserId: snap.userId,
+					senderName: snap.username,
+					senderRichLevel: Number(snap.richLevel ?? 0),
 					text: cleaned,
 					createdAt: rtdbTimestamp()
 				}
 			});
+		};
+
+		this.isSendingChat = true;
+		try {
+			if (!this.membersMap[snap.uid]) {
+				await this.restoreMyPresence(this.isOwner);
+			}
+
+			try {
+				await writeMessage();
+			} catch {
+				// Auto-heal presence & retry once on transient socket/presence drop
+				if (this.handlingRemoteEnd || this.intentionallyEnded || !this.room) {
+					throw new Error('Room ended');
+				}
+				await this.restoreMyPresence(this.isOwner);
+				await new Promise((r) => setTimeout(r, 200));
+				await writeMessage();
+			}
+
 			this.lastChatSentAt = Date.now();
 			tapHaptic(ImpactStyle.Light);
 			return true;
@@ -1103,6 +1429,11 @@ class PartySessionStore {
 	async guestTakeOrSwitchSeat(targetSeat: PartySeatState) {
 		if (!this.room || !this.myProfileSnap || this.isOwner) return;
 		this.seatBusy = true;
+
+		if (!this.membersMap[this.myProfileSnap.uid]) {
+			await this.restoreMyPresence(false);
+		}
+
 		const targetKey = `seat_${targetSeat.seatNumber}`;
 		const oldSeat = this.mySeat;
 		const updates: Record<string, unknown> = {

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import LottieEmoji from '#lib/components/party/LottieEmoji.svelte';
+	import type { PartySeatReaction } from '#lib/partyEmojis';
 	import type { PartySeatState } from '#lib/party';
 	import { Crown, Gift, Lock, MicOff, Plus, UserRound } from '@lucide/svelte';
 
@@ -7,6 +9,7 @@
 		seats = [],
 		myUid = '',
 		speakingLevels = {},
+		seatReactions = {},
 		isBusy = false,
 		onSeatTap
 	}: {
@@ -14,6 +17,7 @@
 		seats?: PartySeatState[];
 		myUid?: string;
 		speakingLevels?: Record<string, number>;
+		seatReactions?: Record<string, PartySeatReaction>;
 		isBusy?: boolean;
 		onSeatTap: (seat: PartySeatState) => void;
 	} = $props();
@@ -40,6 +44,9 @@
 	{@const isSpeaking = occupied && !isMuted && soundLevel >= 3}
 	{@const genderSymbol = getGenderSymbol(seat.gender)}
 	{@const displayLevel = getDisplayLevel(seat)}
+	{@const seatKey = `seat_${seat.seatNumber}`}
+	{@const activeReaction = occupied ? seatReactions[seatKey] : undefined}
+	{@const showReaction = Boolean(activeReaction && activeReaction.uid === seat.uid)}
 
 	<button
 		type="button"
@@ -163,6 +170,17 @@
 					</div>
 				</div>
 
+				<!-- Realtime Lottie Reaction Overlay on top of Avatar -->
+				{#if showReaction && activeReaction}
+					{#key `${activeReaction.emojiId}_${activeReaction.createdAt}`}
+						<div
+							class="reaction-pop pointer-events-none absolute -inset-2 z-30 flex items-center justify-center drop-shadow-[0_6px_14px_rgba(0,0,0,0.75)]"
+						>
+							<LottieEmoji emojiId={activeReaction.emojiId} loop={true} />
+						</div>
+					{/key}
+				{/if}
+
 				<!-- Owner Crown Badge on Seat 1 -->
 				{#if isOwnerSeat}
 					<span
@@ -274,6 +292,21 @@
 </section>
 
 <style>
+	.reaction-pop {
+		animation: reaction-pop-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+
+	@keyframes reaction-pop-in {
+		0% {
+			opacity: 0;
+			transform: scale(0.45);
+		}
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+	}
+
 	.lightning-ring {
 		background: conic-gradient(
 			from 0deg,

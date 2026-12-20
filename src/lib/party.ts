@@ -5,12 +5,12 @@ export const PARTY_SOFA_SRC = '/sofa.webp';
 export const PARTY_ADMIN_SOFA_SRC = '/sofa-admin.webp';
 export const PARTY_THUMBNAIL_SIZE = 720;
 export const PARTY_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-// Matches Go backend: PartyHeartbeatStaleAfter (120s) + PartyOwnerOfflineGrace (90s)
-export const PARTY_STALE_AFTER_MS = (120 + 90) * 1000;
+// Matches Go backend: PartyHeartbeatStaleAfter (65s) + PartyOwnerOfflineGrace (90s)
+export const PARTY_STALE_AFTER_MS = (65 + 90) * 1000;
 export const PARTY_OWNER_GRACE_MS = 90 * 1000;
 export const PARTY_HEARTBEAT_INTERVAL_MS = 30 * 1000;
 export const PARTY_MAX_CHAT_LENGTH = 220;
-export const PARTY_CHAT_COOLDOWN_MS = 900;
+export const PARTY_CHAT_COOLDOWN_MS = 1100;
 
 export type PartyImageExt = 'webp' | 'jpg' | 'png' | 'gif' | 'bmp' | 'heic' | 'avif';
 

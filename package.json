@@ -61,6 +61,7 @@
 		"@capacitor/status-bar": "^9.0.2",
 		"emoji-picker-element": "^1.30.2",
 		"firebase": "^13.5.0",
+		"lottie-web": "^5.13.0",
 		"zego-express-engine-webrtc": "^3.13.0",
 		"zod": "^4.6.7"
 	}

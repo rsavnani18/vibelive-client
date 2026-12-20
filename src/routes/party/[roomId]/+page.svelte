@@ -7,6 +7,7 @@
 	import { partySession } from '#lib/stores/partySession.svelte';
 	import ChatArea from '#lib/components/party/ChatArea.svelte';
 	import PartyBottomNav from '#lib/components/party/PartyBottomNav.svelte';
+	import PartyEmojiSheet from '#lib/components/party/PartyEmojiSheet.svelte';
 	import PartyHeader from '#lib/components/party/PartyHeader.svelte';
 	import PartySheets from '#lib/components/party/PartySheets.svelte';
 	import SeatsArea from '#lib/components/party/SeatsArea.svelte';
@@ -22,8 +23,11 @@
 
 	let roomId = $derived((page.params.roomId ?? '').trim());
 
+	let authReady = $state(false);
+	let lastHandledRoomId = '';
+
 	let chatDraft = $state('');
-	let showEmojiPicker = $state(false);
+	let showEmojiSheet = $state(false);
 	let showMembers = $state(false);
 	let showExitConfirm = $state(false);
 	let showMenu = $state(false);
@@ -37,7 +41,7 @@
 
 	async function handleMinimizeToPip() {
 		tapHaptic(ImpactStyle.Light);
-		showEmojiPicker = false;
+		showEmojiSheet = false;
 		showMembers = false;
 		showExitConfirm = false;
 		showMenu = false;
@@ -48,8 +52,8 @@
 	}
 
 	function closeAnyOpenSheet(): boolean {
-		if (showEmojiPicker) {
-			showEmojiPicker = false;
+		if (showEmojiSheet) {
+			showEmojiSheet = false;
 			return true;
 		}
 		if (miniTarget) {
@@ -79,11 +83,37 @@
 		return false;
 	}
 
+	// Auto-close emoji sheet if user leaves seat or is removed by host
+	$effect(() => {
+		if (!partySession.mySeat && showEmojiSheet) {
+			showEmojiSheet = false;
+		}
+	});
+
+	// Reactively attach or switch whenever route roomId changes while component stays mounted
+	$effect(() => {
+		const targetId = roomId;
+		if (!authReady || !targetId) return;
+		if (targetId === lastHandledRoomId) return;
+		lastHandledRoomId = targetId;
+
+		chatDraft = '';
+		showEmojiSheet = false;
+		showMembers = false;
+		showExitConfirm = false;
+		showMenu = false;
+		showGift = false;
+		showSelfSeat = false;
+		miniTarget = null;
+
+		void partySession.joinOrAttach(targetId, false);
+	});
+
 	onMount(() => {
 		let unsubAuth: (() => void) | null = null;
 
 		if (auth.currentUser) {
-			void partySession.joinOrAttach(roomId, false);
+			authReady = true;
 		} else {
 			unsubAuth = onAuthStateChanged(auth, (firebaseUser) => {
 				if (unsubAuth) {
@@ -94,7 +124,7 @@
 					void goto('/login', { replace: true });
 					return;
 				}
-				void partySession.joinOrAttach(roomId, false);
+				authReady = true;
 			});
 		}
 
@@ -130,7 +160,7 @@
 	async function handleSendChat() {
 		const previousDraft = chatDraft;
 		if (!previousDraft.trim()) return;
-		showEmojiPicker = false;
+		showEmojiSheet = false;
 		chatDraft = '';
 		const ok = await partySession.sendChat(previousDraft);
 		if (!ok) {
@@ -338,6 +368,7 @@
 			seats={partySession.orderedSeats}
 			myUid={partySession.myUid}
 			speakingLevels={partySession.speakingLevels}
+			seatReactions={partySession.seatReactions}
 			isBusy={partySession.seatBusy}
 			onSeatTap={handleSeatTap}
 		/>
@@ -352,9 +383,14 @@
 			isLocalSpeaking={partySession.isLocalSpeaking}
 			bind:chatDraft
 			isSendingChat={partySession.isSendingChat}
-			bind:showEmojiPicker
+			{showEmojiSheet}
 			onToggleMic={() => void partySession.toggleSelfMic()}
 			onToggleSpeaker={() => partySession.toggleSpeaker()}
+			onOpenEmojiSheet={() => {
+				if (!partySession.mySeat) return;
+				showEmojiSheet = true;
+			}}
+			onCloseEmojiSheet={() => (showEmojiSheet = false)}
 			onSendChat={handleSendChat}
 			onOpenMenu={() => {
 				tapHaptic(ImpactStyle.Light);
@@ -366,7 +402,13 @@
 			}}
 		/>
 
-		<!-- 5. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
+		<!-- 5. REALTIME LOTTIE SEAT REACTIONS BOTTOM SHEET -->
+		<PartyEmojiSheet
+			bind:open={showEmojiSheet}
+			onSelectEmoji={(emojiId) => void partySession.sendSeatReaction(emojiId)}
+		/>
+
+		<!-- 6. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
 		<PartySheets
 			room={partySession.room}
 			myUid={partySession.myUid}

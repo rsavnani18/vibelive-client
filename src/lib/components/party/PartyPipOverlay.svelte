@@ -116,6 +116,7 @@
 			showOwnerEndConfirm = false;
 			isDragging = false;
 			activePointerId = null;
+			didDrag = false;
 		}
 	});
 
@@ -172,10 +173,12 @@
 		} catch {
 			// Ignore
 		}
+		const wasDragged = didDrag;
 		activePointerId = null;
 		isDragging = false;
+		didDrag = false;
 
-		if (didDrag) {
+		if (wasDragged) {
 			const snapped = snapToNearestEdge(posX, posY);
 			posX = snapped.x;
 			posY = snapped.y;
@@ -183,6 +186,23 @@
 		} else {
 			void handleExpand();
 		}
+	}
+
+	function handlePointerCancel(e: PointerEvent) {
+		if (!isDragging || activePointerId !== e.pointerId) return;
+		try {
+			boxEl?.releasePointerCapture(e.pointerId);
+		} catch {
+			// Ignore
+		}
+		activePointerId = null;
+		isDragging = false;
+		didDrag = false;
+
+		// Snap cleanly without accidentally expanding the room on Android gesture/shade cancel
+		const snapped = snapToNearestEdge(posX, posY);
+		posX = snapped.x;
+		posY = snapped.y;
 	}
 
 	async function handleExpand() {
@@ -290,7 +310,7 @@
 		onpointerdown={handlePointerDown}
 		onpointermove={handlePointerMove}
 		onpointerup={handlePointerUp}
-		onpointercancel={handlePointerUp}
+		onpointercancel={handlePointerCancel}
 		style="transform: translate3d({posX}px, {posY}px, 0);"
 		class="fixed top-0 left-0 z-[75] touch-none select-none overflow-hidden rounded-[22px] border border-purple-300/35 bg-[radial-gradient(circle_at_50%_15%,#3c0e57_0%,#1c0629_62%,#0f0317_100%)] text-white shadow-[0_14px_38px_rgba(0,0,0,0.68),0_0_22px_rgba(168,85,247,0.32),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl {partySession.seatLayout === 9
 			? 'w-[176px]'
@@ -367,7 +387,7 @@
 	</div>
 {/if}
 
-<!-- Owner End-Room Confirmation Dialog from PiP (prevents accidental room close while dragging) -->
+<!-- Owner End-Room Confirmation Dialog from PiP -->
 <AlertDialog.Root bind:open={showOwnerEndConfirm}>
 	<AlertDialog.Content
 		size="sm"
