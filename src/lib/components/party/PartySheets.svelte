@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { apiFetch } from '#lib/apiConfig';
+	import carRaceIcon from '#lib/assets/games/car-race.png';
 	import { auth } from '#lib/firebase';
 	import AvatarFrame from '#lib/components/profile/AvatarFrame.svelte';
 	import CharmLevelBadge from '#lib/components/profile/CharmLevelBadge.svelte';
@@ -26,21 +27,16 @@
 		Gift,
 		Loader2,
 		Lock,
-		LockOpen,
 		Mars,
 		MessageCircle,
 		Mic,
 		MicOff,
 		Power,
-		RefreshCw,
-		Share2,
 		UserMinus,
 		UserPlus,
 		UserRound,
 		Users,
 		Venus,
-		Volume2,
-		VolumeX,
 		X
 	} from '@lucide/svelte';
 
@@ -67,8 +63,8 @@
 		isOwner = false,
 		members = [],
 		seats = [],
-		speakerMuted = false,
 		mySeat = null,
+		carRaceEnabled = false,
 		showMembers = $bindable(false),
 		showExitConfirm = $bindable(false),
 		showMenu = $bindable(false),
@@ -80,15 +76,11 @@
 		onSelectMember,
 		onMention,
 		onOpenGiftForUser,
-		onToggleSpeaker,
+		onOpenCarRace,
 		onToggleSelfMic,
 		onLeaveSelfSeat,
 		onOwnerMuteGuest,
 		onOwnerKickGuest,
-		onOwnerToggleLockSeat,
-		onOwnerMuteAllGuests,
-		onOwnerLockAllEmpty,
-		onRefreshRoom,
 		onOwnerFollowChanged,
 		onToast
 	}: {
@@ -99,6 +91,7 @@
 		seats?: PartySeatState[];
 		speakerMuted?: boolean;
 		mySeat?: PartySeatState | null;
+		carRaceEnabled?: boolean;
 		showMembers?: boolean;
 		showExitConfirm?: boolean;
 		showMenu?: boolean;
@@ -110,15 +103,16 @@
 		onSelectMember: (m: PartyPresenceState) => void;
 		onMention: (username: string) => void;
 		onOpenGiftForUser: (uid: string) => void;
-		onToggleSpeaker: () => void;
+		onOpenCarRace: () => void;
+		onToggleSpeaker?: () => void;
 		onToggleSelfMic: () => void;
 		onLeaveSelfSeat: () => void;
 		onOwnerMuteGuest: (seatNumber: number, mute: boolean) => void;
 		onOwnerKickGuest: (seatNumber: number, lockAfter: boolean) => void;
-		onOwnerToggleLockSeat: (seatNumber: number, locked: boolean) => void;
-		onOwnerMuteAllGuests: () => void;
-		onOwnerLockAllEmpty: (lock: boolean) => void;
-		onRefreshRoom: () => void;
+		onOwnerToggleLockSeat?: (seatNumber: number, locked: boolean) => void;
+		onOwnerMuteAllGuests?: () => void;
+		onOwnerLockAllEmpty?: (lock: boolean) => void;
+		onRefreshRoom?: () => void;
 		onOwnerFollowChanged: (following: boolean) => void;
 		onToast: (msg: string) => void;
 	} = $props();
@@ -176,10 +170,6 @@
 			isOwner: miniTarget.uid === room.ownerUid
 		};
 	});
-
-	let hasAnyUnlockedEmptySeat = $derived(
-		seats.some((s) => s.seatNumber >= 2 && !s.uid && !s.locked)
-	);
 
 	function tapHaptic(style: ImpactStyle = ImpactStyle.Light) {
 		void Haptics.impact({ style }).catch(() => {});
@@ -317,29 +307,6 @@
 			onToast(err instanceof Error ? err.message : 'Report failed.');
 		} finally {
 			isReporting = false;
-		}
-	}
-
-	async function handleShareRoom() {
-		showMenu = false;
-		tapHaptic(ImpactStyle.Light);
-		const url =
-			typeof window !== 'undefined'
-				? `${window.location.origin}/party/${room.roomId}/`
-				: `/party/${room.roomId}/`;
-		try {
-			if (typeof navigator !== 'undefined' && navigator.share) {
-				await navigator.share({
-					title: `${room.ownerUsername} on VibeLive`,
-					text: `Join ${room.ownerUsername}'s live party room!`,
-					url
-				});
-				return;
-			}
-			await navigator.clipboard.writeText(url);
-			onToast('Room link copied');
-		} catch {
-			// Cancelled
 		}
 	}
 </script>
@@ -780,94 +747,63 @@
 	</Sheet.Content>
 </Sheet.Root>
 
-<!-- 5. ROOM MENU BOTTOM SHEET (shadcn Sheet) -->
+<!-- 5. ROOM MENU BOTTOM SHEET (Separated Games & Controls Sections) -->
 <Sheet.Root bind:open={showMenu}>
 	<Sheet.Content
 		side="bottom"
 		showCloseButton={false}
-		class="mx-auto w-full max-w-[480px] gap-3 rounded-t-[28px] border-t border-purple-300/25 !bg-[#180724] px-5 pt-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] !text-white select-none"
+		class="mx-auto w-full max-w-[480px] gap-4 rounded-t-[28px] border-t border-purple-300/25 !bg-[#180724] px-5 pt-3.5 pb-[max(1.35rem,env(safe-area-inset-bottom))] !text-white select-none"
 	>
 		<div class="mx-auto h-1 w-10 rounded-full bg-white/25"></div>
-		<Sheet.Title class="sr-only">Room Controls</Sheet.Title>
+		<Sheet.Title class="sr-only">Room Menu</Sheet.Title>
 
-		<div class="grid grid-cols-3 gap-2.5">
-			<button
-				type="button"
-				onclick={onToggleSpeaker}
-				class="flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.07] py-3.5 text-[11px] font-bold text-white active:scale-95"
-			>
-				{#if speakerMuted}
-					<VolumeX class="h-5 w-5 text-rose-400" />
-					<span>Unmute</span>
-				{:else}
-					<Volume2 class="h-5 w-5 text-fuchsia-400" />
-					<span>Speaker</span>
-				{/if}
-			</button>
+		{#if carRaceEnabled}
+			<!-- Games Section -->
+			<div class="space-y-2.5">
+				<p class="px-0.5 text-[11px] font-extrabold tracking-[0.14em] text-purple-200/65 uppercase">
+					Games
+				</p>
+				<div class="grid grid-cols-3 gap-2.5">
+					<button
+						type="button"
+						onclick={() => {
+							tapHaptic(ImpactStyle.Light);
+							showMenu = false;
+							onOpenCarRace();
+						}}
+						class="flex flex-col items-center gap-1.5 rounded-2xl border border-amber-300/35 bg-gradient-to-b from-fuchsia-500/25 to-purple-700/25 py-3 text-[11px] font-extrabold text-amber-200 shadow-sm active:scale-95"
+					>
+						<img
+							src={carRaceIcon}
+							alt="Vibe Race"
+							draggable="false"
+							class="h-7 w-7 object-contain drop-shadow"
+						/>
+						<span>Vibe Race</span>
+					</button>
+				</div>
+			</div>
+		{/if}
 
-			<button
-				type="button"
-				onclick={handleShareRoom}
-				class="flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.07] py-3.5 text-[11px] font-bold text-white active:scale-95"
-			>
-				<Share2 class="h-5 w-5 text-indigo-300" />
-				<span>Share</span>
-			</button>
-
-			<button
-				type="button"
-				onclick={() => {
-					showMenu = false;
-					onRefreshRoom();
-				}}
-				class="flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.07] py-3.5 text-[11px] font-bold text-white active:scale-95"
-			>
-				<RefreshCw class="h-5 w-5 text-emerald-300" />
-				<span>Refresh</span>
-			</button>
-
-			{#if isOwner}
+		<!-- Controls Section -->
+		<div class="space-y-2.5">
+			<p class="px-0.5 text-[11px] font-extrabold tracking-[0.14em] text-purple-200/65 uppercase">
+				Controls
+			</p>
+			<div class="grid grid-cols-3 gap-2.5">
 				<button
 					type="button"
 					onclick={() => {
-						showMenu = false;
-						onOwnerMuteAllGuests();
-					}}
-					class="flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.07] py-3.5 text-[11px] font-bold text-white active:scale-95"
-				>
-					<MicOff class="h-5 w-5 text-amber-400" />
-					<span>Mute All</span>
-				</button>
-
-				<button
-					type="button"
-					onclick={() => {
-						showMenu = false;
-						onOwnerLockAllEmpty(hasAnyUnlockedEmptySeat);
-					}}
-					class="flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.07] py-3.5 text-[11px] font-bold text-white active:scale-95"
-				>
-					{#if hasAnyUnlockedEmptySeat}
-						<Lock class="h-5 w-5 text-purple-300" />
-						<span>Lock Empty</span>
-					{:else}
-						<LockOpen class="h-5 w-5 text-purple-300" />
-						<span>Unlock All</span>
-					{/if}
-				</button>
-
-				<button
-					type="button"
-					onclick={() => {
+						tapHaptic(ImpactStyle.Light);
 						showMenu = false;
 						showExitConfirm = true;
 					}}
 					class="flex flex-col items-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/18 py-3.5 text-[11px] font-bold text-rose-300 active:scale-95"
 				>
 					<Power class="h-5 w-5" />
-					<span>End Room</span>
+					<span>{isOwner ? 'End Room' : 'Leave Room'}</span>
 				</button>
-			{/if}
+			</div>
 		</div>
 	</Sheet.Content>
 </Sheet.Root>

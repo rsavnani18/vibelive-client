@@ -17,6 +17,7 @@ export interface AppRemoteConfig {
 	apkDownloadUrl: string;
 	enableUpdatePopup: boolean;
 	updateMessage: string;
+	isCarRaceEnable: boolean;
 }
 
 export interface ApkUpdateState {
@@ -89,7 +90,8 @@ const DEFAULT_CONFIG: AppRemoteConfig = {
 	latestApkVersion: '1.0.0',
 	apkDownloadUrl: '',
 	enableUpdatePopup: false,
-	updateMessage: 'A new version of VibeLive is available with improvements and fixes.'
+	updateMessage: 'A new version of VibeLive is available with improvements and fixes.',
+	isCarRaceEnable: false
 };
 
 const DEBUG_CONFIG: AppRemoteConfig = {
@@ -97,7 +99,8 @@ const DEBUG_CONFIG: AppRemoteConfig = {
 	apiBaseUrl: ENV_API_BASE_URL,
 	imagekitPublicKey: ENV_IMAGEKIT_PUBLIC_KEY,
 	zegoAppId: ENV_ZEGO_APP_ID,
-	zegoServerUrl: ENV_ZEGO_SERVER_URL
+	zegoServerUrl: ENV_ZEGO_SERVER_URL,
+	isCarRaceEnable: true
 };
 
 function readCachedConfig(): AppRemoteConfig {
@@ -149,7 +152,8 @@ function readCachedConfig(): AppRemoteConfig {
 			updateMessage:
 				typeof parsed.updateMessage === 'string' && parsed.updateMessage.trim()
 					? parsed.updateMessage.trim()
-					: DEFAULT_CONFIG.updateMessage
+					: DEFAULT_CONFIG.updateMessage,
+			isCarRaceEnable: Boolean(parsed.isCarRaceEnable)
 		};
 	} catch {
 		return { ...DEFAULT_CONFIG };
@@ -206,7 +210,8 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 			latest_apk_version: DEFAULT_CONFIG.latestApkVersion,
 			apk_download_url: DEFAULT_CONFIG.apkDownloadUrl,
 			enable_update_popup: DEFAULT_CONFIG.enableUpdatePopup,
-			update_message: DEFAULT_CONFIG.updateMessage
+			update_message: DEFAULT_CONFIG.updateMessage,
+			is_car_race_enable: DEFAULT_CONFIG.isCarRaceEnable
 		};
 		rc.settings.fetchTimeoutMillis = 8000;
 		rc.settings.minimumFetchIntervalMillis = force ? 0 : NORMAL_FETCH_INTERVAL_MS;
@@ -242,7 +247,8 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 			apkDownloadUrl: getValue(rc, 'apk_download_url').asString().trim(),
 			enableUpdatePopup: getValue(rc, 'enable_update_popup').asBoolean(),
 			updateMessage:
-				getValue(rc, 'update_message').asString().trim() || DEFAULT_CONFIG.updateMessage
+				getValue(rc, 'update_message').asString().trim() || DEFAULT_CONFIG.updateMessage,
+			isCarRaceEnable: getValue(rc, 'is_car_race_enable').asBoolean()
 		};
 
 		const primaryChanged = next.apiBaseUrl !== currentConfig.apiBaseUrl;
@@ -317,6 +323,20 @@ export async function ensureZegoConfig(
 		appId: refreshed.zegoAppId,
 		serverUrl: refreshed.zegoServerUrl
 	};
+}
+
+export function isCarRaceEnabled(): boolean {
+	return IS_DEBUG_MODE ? DEBUG_CONFIG.isCarRaceEnable : currentConfig.isCarRaceEnable;
+}
+
+export async function ensureCarRaceEnabled(forceRefresh = false): Promise<boolean> {
+	if (IS_DEBUG_MODE) return DEBUG_CONFIG.isCarRaceEnable;
+	if (forceRefresh) {
+		const refreshed = await refreshRemoteConfig(true);
+		return refreshed.isCarRaceEnable;
+	}
+	await initRemoteConfig();
+	return currentConfig.isCarRaceEnable;
 }
 
 export function initRemoteConfig(): Promise<AppRemoteConfig> {

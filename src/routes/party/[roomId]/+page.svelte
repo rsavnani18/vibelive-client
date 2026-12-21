@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { ensureCarRaceEnabled, isCarRaceEnabled } from '#lib/apiConfig';
 	import { isNativeApp } from '#lib/auth';
 	import { auth } from '#lib/firebase';
 	import { partySession } from '#lib/stores/partySession.svelte';
@@ -13,6 +14,7 @@
 	import PartyHeader from '#lib/components/party/PartyHeader.svelte';
 	import PartySheets from '#lib/components/party/PartySheets.svelte';
 	import SeatsArea from '#lib/components/party/SeatsArea.svelte';
+	import VibeRaceSheet from '#lib/components/party/VibeRaceSheet.svelte';
 	import { Button } from '#lib/components/ui/button';
 	import {
 		PARTY_MAX_CHAT_LENGTH,
@@ -36,6 +38,9 @@
 	let showGift = $state(false);
 	let lockedGiftTargetUid = $state<string | null>(null);
 	let showSelfSeat = $state(false);
+	let showCarRace = $state(false);
+	let carRaceEnabled = $state(isCarRaceEnabled());
+	let vibeRaceSheetRef = $state<{ handleBackPress: () => boolean } | null>(null);
 	let miniTarget = $state<PartyMiniTarget | null>(null);
 
 	function tapHaptic(style: ImpactStyle = ImpactStyle.Light) {
@@ -49,6 +54,7 @@
 		showExitConfirm = false;
 		showMenu = false;
 		showGift = false;
+		showCarRace = false;
 		lockedGiftTargetUid = null;
 		showSelfSeat = false;
 		miniTarget = null;
@@ -56,6 +62,10 @@
 	}
 
 	function closeAnyOpenSheet(): boolean {
+		// Exact back priority: Speed Rank / Rules / History sub-sheet -> Vibe Race -> other sheets -> PiP
+		if (vibeRaceSheetRef?.handleBackPress()) {
+			return true;
+		}
 		if (showEmojiSheet) {
 			showEmojiSheet = false;
 			return true;
@@ -107,6 +117,7 @@
 		showExitConfirm = false;
 		showMenu = false;
 		showGift = false;
+		showCarRace = false;
 		lockedGiftTargetUid = null;
 		showSelfSeat = false;
 		miniTarget = null;
@@ -116,6 +127,11 @@
 
 	onMount(() => {
 		let unsubAuth: (() => void) | null = null;
+		let destroyed = false;
+
+		void ensureCarRaceEnabled().then((enabled) => {
+			if (!destroyed) carRaceEnabled = enabled;
+		});
 
 		if (auth.currentUser) {
 			authReady = true;
@@ -133,9 +149,8 @@
 			});
 		}
 
-		// Android hardware Back button: close open sheet first, otherwise minimize to floating PiP
+		// Android hardware Back button: close open sub-sheet/sheet first, otherwise minimize to floating PiP
 		let removeBackListener: (() => void) | null = null;
-		let destroyed = false;
 
 		if (isNativeApp()) {
 			void import('@capacitor/app').then(async ({ App }) => {
@@ -405,6 +420,7 @@
 			onSendChat={handleSendChat}
 			onOpenMenu={() => {
 				tapHaptic(ImpactStyle.Light);
+				carRaceEnabled = isCarRaceEnabled();
 				showMenu = true;
 			}}
 			onOpenGift={() => {
@@ -430,7 +446,17 @@
 			onToast={(msg) => partySession.showToast(msg)}
 		/>
 
-		<!-- 7. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
+		<!-- 7. VIBE RACE BOTTOM SHEET (Portrait, Zero X Button, Nested Speed/Rules/History Sub-Sheets) -->
+		{#if carRaceEnabled}
+			<VibeRaceSheet
+				bind:this={vibeRaceSheetRef}
+				bind:open={showCarRace}
+				roomId={partySession.room.roomId}
+				onToast={(msg) => partySession.showToast(msg)}
+			/>
+		{/if}
+
+		<!-- 8. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
 		<PartySheets
 			room={partySession.room}
 			myUid={partySession.myUid}
@@ -439,6 +465,7 @@
 			seats={partySession.orderedSeats}
 			speakerMuted={partySession.speakerMuted}
 			mySeat={partySession.mySeat}
+			{carRaceEnabled}
 			bind:showMembers
 			bind:showExitConfirm
 			bind:showMenu
@@ -465,6 +492,9 @@
 				tapHaptic(ImpactStyle.Light);
 				lockedGiftTargetUid = targetUid;
 				showGift = true;
+			}}
+			onOpenCarRace={() => {
+				showCarRace = true;
 			}}
 			onToggleSpeaker={() => partySession.toggleSpeaker()}
 			onToggleSelfMic={() => void partySession.toggleSelfMic()}
