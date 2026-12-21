@@ -1,6 +1,7 @@
 <script lang="ts">
 	import LottieEmoji from '#lib/components/party/LottieEmoji.svelte';
 	import type { PartySeatReaction } from '#lib/partyEmojis';
+	import { formatCompactGiftCount } from '#lib/partyGifts';
 	import type { PartySeatState } from '#lib/party';
 	import { Crown, Gift, Lock, MicOff, Plus, UserRound } from '@lucide/svelte';
 
@@ -256,7 +257,7 @@
 			class="mt-1 inline-flex items-center gap-1 rounded-full border border-white/12 bg-black/40 px-2 py-[1px] text-[10px] font-bold text-purple-100/90 backdrop-blur-sm"
 		>
 			<Gift class="h-2.5 w-2.5 text-fuchsia-400" />
-			<span class="tabular-nums">{seat.giftCount}</span>
+			<span class="tabular-nums">{formatCompactGiftCount(seat.giftCount)}</span>
 		</div>
 	</button>
 {/snippet}

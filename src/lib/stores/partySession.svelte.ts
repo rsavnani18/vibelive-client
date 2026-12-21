@@ -8,6 +8,7 @@ import {
 	isValidPartyEmojiId,
 	type PartySeatReaction
 } from '#lib/partyEmojis';
+import { parsePartyGiftEvent, type PartyGiftEvent } from '#lib/partyGifts';
 import {
 	PARTY_CHAT_COOLDOWN_MS,
 	PARTY_HEARTBEAT_INTERVAL_MS,
@@ -72,6 +73,7 @@ class PartySessionStore {
 	seatLayout = $state<6 | 9>(6);
 	rawSeatsMap = $state<Record<string, PartySeatState>>({});
 	seatReactions = $state<Record<string, PartySeatReaction>>({});
+	giftQueue = $state<PartyGiftEvent[]>([]);
 	membersMap = $state<Record<string, PartyPresenceState>>({});
 	ownerStatus = $state<PartyOwnerStatus | null>(null);
 	ownerOfflineRemSec = $state(0);
@@ -92,6 +94,7 @@ class PartySessionStore {
 	toastMsg = $state('');
 
 	isOwner = $derived(Boolean(this.room && this.myUid && this.room.ownerUid === this.myUid));
+	activeGiftEvent = $derived(this.giftQueue[0] ?? null);
 
 	orderedSeats = $derived.by(() => {
 		const list: PartySeatState[] = [];
@@ -132,6 +135,7 @@ class PartySessionStore {
 	private reactionTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private seenReactionSigs = new Map<string, string>();
 	private seenChatIds = new Set<string>();
+	private seenGiftEventIds = new Set<string>();
 	private verifyCloseInFlight = false;
 	private intentionallyEnded = false;
 	private handlingRemoteEnd = false;
@@ -184,6 +188,10 @@ class PartySessionStore {
 		this.toastTimer = setTimeout(() => {
 			if (this.toastMsg === msg) this.toastMsg = '';
 		}, 2500);
+	}
+
+	finishGiftEvent(eventId: string) {
+		this.giftQueue = this.giftQueue.filter((evt) => evt.eventId !== eventId);
 	}
 
 	private clearReactionForSeat(seatKey: string) {
@@ -280,6 +288,8 @@ class PartySessionStore {
 		this.ownerOfflineRemSec = 0;
 		this.chatMessages = [];
 		this.seenChatIds.clear();
+		this.giftQueue = [];
+		this.seenGiftEventIds.clear();
 		this.lastReactionSentAt = 0;
 		this.ownerFollowLoaded = false;
 		this.isFollowingOwner = false;
@@ -397,7 +407,6 @@ class PartySessionStore {
 	private buildSeatOccupantPayload(
 		seatNumber: number,
 		snap: PartyProfileSnapshot,
-		existingGiftCount: number,
 		asOwner: boolean
 	): Record<string, unknown> {
 		return {
@@ -413,7 +422,7 @@ class PartySessionStore {
 			muted: false,
 			mutedByOwner: false,
 			locked: false,
-			giftCount: existingGiftCount,
+			giftCount: 0,
 			joinedAt: rtdbTimestamp()
 		};
 	}
@@ -422,7 +431,7 @@ class PartySessionStore {
 		return {
 			seatNumber: seat.seatNumber,
 			locked: lockState,
-			giftCount: Number(seat.giftCount ?? 0)
+			giftCount: 0
 		};
 	}
 
@@ -676,9 +685,11 @@ class PartySessionStore {
 
 		if (mySeq !== this.joinSeq) return;
 
-		// Ephemeral chat starts clean on every fresh room entry
+		// Ephemeral chat & gift queue start clean on every fresh room entry
 		this.chatMessages = [];
 		this.seenChatIds.clear();
+		this.giftQueue = [];
+		this.seenGiftEventIds.clear();
 		this.pushChatLocal({
 			id: `admin_welcome_${Date.now()}`,
 			type: 'admin',
@@ -1012,6 +1023,30 @@ class PartySessionStore {
 			() => {}
 		);
 
+		const giftEventsQuery = rtdbQuery(
+			rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/gift_events`),
+			orderByChild('createdAt'),
+			startAt(joinServerMs)
+		);
+		const giftEventsUnsub = onChildAdded(
+			giftEventsQuery,
+			(snap) => {
+				if (!snap.key) return;
+				const evt = parsePartyGiftEvent(snap.key, snap.val());
+				if (!evt) return;
+				if (evt.sessionId && evt.sessionId !== activeRoom.sessionId) return;
+				if (this.seenGiftEventIds.has(evt.eventId)) return;
+
+				const estNow = Date.now() + this.serverOffsetMs;
+				if (evt.createdAt > 0 && estNow - evt.createdAt > 12_000) return;
+
+				this.seenGiftEventIds.add(evt.eventId);
+				const nextQueue = [...this.giftQueue, evt];
+				this.giftQueue = nextQueue.length > 10 ? nextQueue.slice(-10) : nextQueue;
+			},
+			() => {}
+		);
+
 		this.rtdbUnsubs.push(
 			connectedUnsub,
 			metaUnsub,
@@ -1020,7 +1055,8 @@ class PartySessionStore {
 			seatsUnsub,
 			reactionsUnsub,
 			mySeatUnsub,
-			chatUnsub
+			chatUnsub,
+			giftEventsUnsub
 		);
 
 		if (isRoomOwner) {
@@ -1411,12 +1447,7 @@ class PartySessionStore {
 		this.seatBusy = true;
 		try {
 			await rtdbUpdate(rtdbRef(rtdb, `party_rooms/${this.room.roomId}`), {
-				'seats/seat_1': this.buildSeatOccupantPayload(
-					1,
-					this.myProfileSnap,
-					Number(this.rawSeatsMap['seat_1']?.giftCount ?? 0),
-					true
-				),
+				'seats/seat_1': this.buildSeatOccupantPayload(1, this.myProfileSnap, true),
 				[`user_seat/${this.myProfileSnap.uid}`]: 'seat_1'
 			});
 		} catch {
@@ -1440,7 +1471,6 @@ class PartySessionStore {
 			[`seats/${targetKey}`]: this.buildSeatOccupantPayload(
 				targetSeat.seatNumber,
 				this.myProfileSnap,
-				Number(targetSeat.giftCount ?? 0),
 				false
 			),
 			[`user_seat/${this.myProfileSnap.uid}`]: targetKey
@@ -1552,12 +1582,11 @@ class PartySessionStore {
 
 	async ownerToggleLockSeat(seatNumber: number, locked: boolean) {
 		if (!this.room || !this.isOwner || seatNumber < 2) return;
-		const seat = this.rawSeatsMap[`seat_${seatNumber}`] ?? createEmptySeatState(seatNumber);
 		try {
 			await rtdbUpdate(rtdbRef(rtdb, `party_rooms/${this.room.roomId}/seats/seat_${seatNumber}`), {
 				seatNumber,
 				locked,
-				giftCount: Number(seat.giftCount ?? 0)
+				giftCount: 0
 			});
 			this.showToast(locked ? `Seat ${seatNumber} locked` : `Seat ${seatNumber} unlocked`);
 		} catch {
@@ -1595,7 +1624,7 @@ class PartySessionStore {
 			if (!seat.uid && seat.locked !== lock) {
 				updates[`seats/seat_${i}/seatNumber`] = i;
 				updates[`seats/seat_${i}/locked`] = lock;
-				updates[`seats/seat_${i}/giftCount`] = Number(seat.giftCount ?? 0);
+				updates[`seats/seat_${i}/giftCount`] = 0;
 			}
 		}
 		if (Object.keys(updates).length === 0) {

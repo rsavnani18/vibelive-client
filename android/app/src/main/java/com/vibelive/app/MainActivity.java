@@ -4,13 +4,16 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
 
 import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 
 import org.json.JSONObject;
 
@@ -45,7 +48,20 @@ public class MainActivity extends BridgeActivity {
         captureRouteFromIntent(getIntent());
 
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().addJavascriptInterface(new Object() {
+            WebView webView = getBridge().getWebView();
+
+            // Unlock MP4/MP3 gift autoplay with audio without requiring user gesture
+            webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+
+            // Replace Android WebView's default grey play-button poster with 1x1 transparent bitmap
+            webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+                @Override
+                public Bitmap getDefaultVideoPoster() {
+                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                }
+            });
+
+            webView.addJavascriptInterface(new Object() {
                 @JavascriptInterface
                 public String consumePendingRoute() {
                     String route = pendingRoute;

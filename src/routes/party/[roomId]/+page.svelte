@@ -8,6 +8,8 @@
 	import ChatArea from '#lib/components/party/ChatArea.svelte';
 	import PartyBottomNav from '#lib/components/party/PartyBottomNav.svelte';
 	import PartyEmojiSheet from '#lib/components/party/PartyEmojiSheet.svelte';
+	import PartyGiftPlayer from '#lib/components/party/PartyGiftPlayer.svelte';
+	import PartyGiftSheet from '#lib/components/party/PartyGiftSheet.svelte';
 	import PartyHeader from '#lib/components/party/PartyHeader.svelte';
 	import PartySheets from '#lib/components/party/PartySheets.svelte';
 	import SeatsArea from '#lib/components/party/SeatsArea.svelte';
@@ -303,6 +305,12 @@
 			</div>
 		{/if}
 
+		<!-- Full-Screen Realtime Gift Player (SVGA + Zero-Icon MP4) -->
+		<PartyGiftPlayer
+			event={partySession.activeGiftEvent}
+			onFinished={(eventId) => partySession.finishGiftEvent(eventId)}
+		/>
+
 		<!-- 1. TOP HEADER -->
 		<PartyHeader
 			room={partySession.room}
@@ -408,7 +416,16 @@
 			onSelectEmoji={(emojiId) => void partySession.sendSeatReaction(emojiId)}
 		/>
 
-		<!-- 6. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
+		<!-- 6. PARTY GIFT SHEET (Multi-recipient, No self-gifting, CDN SVGA + MP4) -->
+		<PartyGiftSheet
+			bind:open={showGift}
+			roomId={partySession.room.roomId}
+			myUid={partySession.myUid}
+			seats={partySession.orderedSeats}
+			onToast={(msg) => partySession.showToast(msg)}
+		/>
+
+		<!-- 7. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
 		<PartySheets
 			room={partySession.room}
 			myUid={partySession.myUid}
@@ -420,7 +437,6 @@
 			bind:showMembers
 			bind:showExitConfirm
 			bind:showMenu
-			bind:showGift
 			bind:showSelfSeat
 			bind:miniTarget
 			isExiting={partySession.isExiting}

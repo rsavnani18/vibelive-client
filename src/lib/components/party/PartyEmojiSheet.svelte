@@ -1,7 +1,6 @@
 <script lang="ts">
 	import LottieEmoji from '#lib/components/party/LottieEmoji.svelte';
-	import { PARTY_LOTTIE_EMOJIS } from '#lib/partyEmojis';
-	import { ScrollArea } from '#lib/components/ui/scroll-area';
+	import { PARTY_LOTTIE_EMOJIS, preloadPartyEmojis } from '#lib/partyEmojis';
 	import * as Sheet from '#lib/components/ui/sheet';
 	import { Haptics, ImpactStyle } from '@capacitor/haptics';
 	import { Sparkles, X } from '@lucide/svelte';
@@ -14,6 +13,12 @@
 		onSelectEmoji: (emojiId: string) => void;
 	} = $props();
 
+	$effect(() => {
+		if (open) {
+			void preloadPartyEmojis();
+		}
+	});
+
 	function handlePick(emojiId: string) {
 		void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
 		open = false;
@@ -25,9 +30,9 @@
 	<Sheet.Content
 		side="bottom"
 		showCloseButton={false}
-		class="mx-auto flex max-h-[60dvh] w-full max-w-[480px] flex-col gap-0 rounded-t-[28px] border-t border-purple-300/25 !bg-[#180724] p-0 !text-white select-none"
+		class="mx-auto flex max-h-[500px] min-h-[300px] w-full max-w-[480px] flex-col gap-0 overflow-hidden rounded-t-[28px] border-t border-purple-300/25 !bg-[#180724] p-0 !text-white select-none data-[side=bottom]:h-[58dvh]"
 	>
-		<Sheet.Header class="items-center px-5 pt-2.5 pb-2">
+		<Sheet.Header class="shrink-0 items-center px-5 pt-2.5 pb-2">
 			<span class="h-1 w-10 rounded-full bg-white/25"></span>
 			<div class="mt-2.5 flex w-full items-center justify-between">
 				<div class="flex items-center gap-2">
@@ -47,7 +52,9 @@
 			</div>
 		</Sheet.Header>
 
-		<ScrollArea class="max-h-[46dvh] px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+		<div
+			class="emoji-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+		>
 			{#if open}
 				<div class="grid grid-cols-4 gap-2 pt-1 pb-2">
 					{#each PARTY_LOTTIE_EMOJIS as item (item.id)}
@@ -57,7 +64,7 @@
 							class="flex flex-col items-center gap-1 rounded-2xl border border-white/10 bg-white/[0.05] px-1.5 py-2 transition hover:border-fuchsia-400/45 hover:bg-fuchsia-500/15 active:scale-90"
 						>
 							<div class="h-12 w-12">
-								<LottieEmoji emojiId={item.id} loop={true} pauseWhenOffscreen={true} />
+								<LottieEmoji emojiId={item.id} staticPreview={true} />
 							</div>
 							<span class="max-w-full truncate text-[10px] font-bold text-purple-100/85">
 								{item.label}
@@ -66,6 +73,17 @@
 					{/each}
 				</div>
 			{/if}
-		</ScrollArea>
+		</div>
 	</Sheet.Content>
 </Sheet.Root>
+
+<style>
+	.emoji-scroll {
+		-webkit-overflow-scrolling: touch;
+		scrollbar-width: none;
+	}
+
+	.emoji-scroll::-webkit-scrollbar {
+		display: none;
+	}
+</style>

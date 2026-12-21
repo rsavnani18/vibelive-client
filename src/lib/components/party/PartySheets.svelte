@@ -23,7 +23,6 @@
 		Copy,
 		Crown,
 		Flag,
-		Gift,
 		Loader2,
 		Lock,
 		LockOpen,
@@ -72,7 +71,6 @@
 		showMembers = $bindable(false),
 		showExitConfirm = $bindable(false),
 		showMenu = $bindable(false),
-		showGift = $bindable(false),
 		showSelfSeat = $bindable(false),
 		miniTarget = $bindable<PartyMiniTarget | null>(null),
 		isExiting = false,
@@ -102,7 +100,6 @@
 		showMembers?: boolean;
 		showExitConfirm?: boolean;
 		showMenu?: boolean;
-		showGift?: boolean;
 		showSelfSeat?: boolean;
 		miniTarget?: PartyMiniTarget | null;
 		isExiting?: boolean;
@@ -128,10 +125,7 @@
 	let isFollowingAction = $state(false);
 	let isReporting = $state(false);
 	let copiedMiniId = $state(false);
-	let selectedGiftTargets = $state<string[]>([]);
-	let giftAllSelected = $state(true);
 
-	let seatedMembers = $derived(seats.filter((s) => Boolean(s.uid)));
 	let ownerPresence = $derived(
 		members.find((m) => m.uid === room.ownerUid) ?? {
 			uid: room.ownerUid,
@@ -344,16 +338,6 @@
 		} catch {
 			// Cancelled
 		}
-	}
-
-	function toggleGiftTarget(uid: string) {
-		giftAllSelected = false;
-		if (selectedGiftTargets.includes(uid)) {
-			selectedGiftTargets = selectedGiftTargets.filter((id) => id !== uid);
-		} else {
-			selectedGiftTargets = [...selectedGiftTargets, uid];
-		}
-		tapHaptic(ImpactStyle.Light);
 	}
 </script>
 
@@ -859,71 +843,6 @@
 					<span>End Room</span>
 				</button>
 			{/if}
-		</div>
-	</Sheet.Content>
-</Sheet.Root>
-
-<!-- 6. GIFT SHEET SCAFFOLD (shadcn Sheet) -->
-<Sheet.Root bind:open={showGift}>
-	<Sheet.Content
-		side="bottom"
-		showCloseButton={false}
-		class="mx-auto w-full max-w-[480px] gap-3 rounded-t-[28px] border-t border-purple-300/25 !bg-[#180724] px-4 pt-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] !text-white select-none"
-	>
-		<div class="mx-auto h-1 w-10 rounded-full bg-white/25"></div>
-		<Sheet.Title class="sr-only">Send Gift</Sheet.Title>
-
-		<div class="flex items-center gap-2.5 overflow-x-auto pb-1">
-			<button
-				type="button"
-				onclick={() => {
-					giftAllSelected = !giftAllSelected;
-					if (giftAllSelected) selectedGiftTargets = [];
-					tapHaptic(ImpactStyle.Light);
-				}}
-				class="shrink-0 rounded-full border px-3 py-1 text-[11px] font-extrabold transition {giftAllSelected
-					? 'border-amber-400 bg-amber-400 text-[#2a0a18]'
-					: 'border-white/15 bg-white/10 text-purple-100'}"
-			>
-				All
-			</button>
-
-			{#each seatedMembers as seat (seat.uid)}
-				{@const active = giftAllSelected || selectedGiftTargets.includes(seat.uid)}
-				<button
-					type="button"
-					onclick={() => toggleGiftTarget(seat.uid)}
-					class="relative shrink-0 rounded-full p-[2px] transition active:scale-95 {active
-						? 'bg-gradient-to-tr from-[#a855f7] via-[#ff2e93] to-amber-400'
-						: 'bg-transparent opacity-55'}"
-				>
-					<img
-						src={seat.avatarUrl}
-						alt={seat.username}
-						draggable="false"
-						class="h-10 w-10 rounded-full border border-[#180724] object-cover"
-					/>
-					<span
-						class="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-black/80 px-1.5 text-[9px] font-bold text-white"
-					>
-						{seat.seatNumber}
-					</span>
-				</button>
-			{/each}
-		</div>
-
-		<div
-			class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-purple-300/25 bg-white/[0.04] px-6 py-10 text-center"
-		>
-			<div
-				class="flex h-12 w-12 items-center justify-center rounded-2xl bg-fuchsia-500/20 text-fuchsia-300"
-			>
-				<Gift class="h-6 w-6" />
-			</div>
-			<h4 class="mt-3 text-sm font-extrabold text-white">Gifts Coming Next</h4>
-			<p class="mt-1 max-w-[240px] text-xs text-purple-200/65">
-				Gift catalog &amp; live animations will connect to your Diamond wallet next.
-			</p>
 		</div>
 	</Sheet.Content>
 </Sheet.Root>

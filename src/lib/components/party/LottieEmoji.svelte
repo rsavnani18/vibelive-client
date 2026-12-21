@@ -1,16 +1,16 @@
 <script lang="ts">
-	import { loadPartyEmojiData } from '#lib/partyEmojis';
+	import { loadLottieModule, loadPartyEmojiData } from '#lib/partyEmojis';
 	import type { AnimationItem } from 'lottie-web';
 
 	let {
 		emojiId,
 		loop = true,
-		pauseWhenOffscreen = false,
+		staticPreview = false,
 		class: className = 'h-full w-full'
 	}: {
 		emojiId: string;
 		loop?: boolean;
-		pauseWhenOffscreen?: boolean;
+		staticPreview?: boolean;
 		class?: string;
 	} = $props();
 
@@ -21,61 +21,49 @@
 		const id = emojiId;
 		const el = containerEl;
 		const shouldLoop = loop;
-		const useObserver = pauseWhenOffscreen;
+		const isStatic = staticPreview;
 
 		if (!id || !el) return;
 
 		let anim: AnimationItem | null = null;
-		let observer: IntersectionObserver | null = null;
 		let cancelled = false;
 		loaded = false;
 
 		(async () => {
-			const [lottieMod, animationData] = await Promise.all([
-				import('lottie-web'),
+			const [lottie, animationData] = await Promise.all([
+				loadLottieModule(),
 				loadPartyEmojiData(id)
 			]);
 			if (cancelled || !el || !animationData) return;
 
-			const lottie = lottieMod.default ?? lottieMod;
 			el.innerHTML = '';
 
 			anim = lottie.loadAnimation({
 				container: el,
 				renderer: 'svg',
-				loop: shouldLoop,
-				autoplay: !useObserver,
+				loop: isStatic ? false : shouldLoop,
+				autoplay: !isStatic,
 				animationData,
 				rendererSettings: {
 					preserveAspectRatio: 'xMidYMid meet',
-					progressiveLoad: true
+					progressiveLoad: !isStatic
 				}
 			});
-			loaded = true;
 
-			if (useObserver && typeof IntersectionObserver !== 'undefined') {
-				observer = new IntersectionObserver(
-					(entries) => {
-						if (!anim) return;
-						const visible = entries.some((entry) => entry.isIntersecting);
-						if (visible) {
-							anim.play();
-						} else {
-							anim.pause();
-						}
-					},
-					{ threshold: 0.1 }
-				);
-				observer.observe(el);
+			if (isStatic) {
+				const ip = typeof animationData.ip === 'number' ? animationData.ip : 0;
+				const op = typeof animationData.op === 'number' ? animationData.op : 60;
+				const previewFrame = Math.max(ip, Math.min(op - 1, Math.round(ip + (op - ip) * 0.4)));
+				anim.goToAndStop(previewFrame, true);
 			} else {
 				anim.play();
 			}
+
+			loaded = true;
 		})();
 
 		return () => {
 			cancelled = true;
-			observer?.disconnect();
-			observer = null;
 			if (anim) {
 				try {
 					anim.destroy();

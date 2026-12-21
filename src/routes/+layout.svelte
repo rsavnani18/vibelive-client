@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import favicon from '#lib/assets/favicon.svg';
 	import PartyPipOverlay from '#lib/components/party/PartyPipOverlay.svelte';
+	import { preloadPartyEmojis } from '#lib/partyEmojis';
 	import { partySession } from '#lib/stores/partySession.svelte';
 	import { initSessionTheme } from '#lib/stores/theme.svelte';
 	import { auth } from '#lib/firebase';
@@ -179,6 +180,10 @@
 		maintenanceMessage = cached.maintenanceMessage;
 		void syncRemoteFlags(false);
 
+		const emojiPreloadTimer = setTimeout(() => {
+			void preloadPartyEmojis();
+		}, 1200);
+
 		setForegroundNotificationHandler((banner) => {
 			if (!isAuthOrLegalRoute && !maintenanceMode) {
 				showInAppBanner(banner);
@@ -270,6 +275,7 @@
 		window.addEventListener('keydown', handleKeyDown);
 
 		return () => {
+			clearTimeout(emojiPreloadTimer);
 			unsubAuth();
 			setForegroundNotificationHandler(null);
 			if (bannerTimer) clearTimeout(bannerTimer);
