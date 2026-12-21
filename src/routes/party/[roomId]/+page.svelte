@@ -34,6 +34,7 @@
 	let showExitConfirm = $state(false);
 	let showMenu = $state(false);
 	let showGift = $state(false);
+	let lockedGiftTargetUid = $state<string | null>(null);
 	let showSelfSeat = $state(false);
 	let miniTarget = $state<PartyMiniTarget | null>(null);
 
@@ -48,6 +49,7 @@
 		showExitConfirm = false;
 		showMenu = false;
 		showGift = false;
+		lockedGiftTargetUid = null;
 		showSelfSeat = false;
 		miniTarget = null;
 		await goto('/home');
@@ -105,6 +107,7 @@
 		showExitConfirm = false;
 		showMenu = false;
 		showGift = false;
+		lockedGiftTargetUid = null;
 		showSelfSeat = false;
 		miniTarget = null;
 
@@ -305,7 +308,7 @@
 			</div>
 		{/if}
 
-		<!-- Full-Screen Realtime Gift Player (SVGA + Zero-Icon MP4) -->
+		<!-- Full-Screen Realtime Gift Player (Flying Thumbnail -> SVGA / Zero-Icon MP4) -->
 		<PartyGiftPlayer
 			event={partySession.activeGiftEvent}
 			onFinished={(eventId) => partySession.finishGiftEvent(eventId)}
@@ -406,6 +409,7 @@
 			}}
 			onOpenGift={() => {
 				tapHaptic(ImpactStyle.Light);
+				lockedGiftTargetUid = null;
 				showGift = true;
 			}}
 		/>
@@ -416,12 +420,13 @@
 			onSelectEmoji={(emojiId) => void partySession.sendSeatReaction(emojiId)}
 		/>
 
-		<!-- 6. PARTY GIFT SHEET (Multi-recipient, No self-gifting, CDN SVGA + MP4) -->
+		<!-- 6. PARTY GIFT SHEET (Multi-recipient OR Profile Locked Single-Recipient) -->
 		<PartyGiftSheet
 			bind:open={showGift}
 			roomId={partySession.room.roomId}
 			myUid={partySession.myUid}
 			seats={partySession.orderedSeats}
+			lockedTargetUid={lockedGiftTargetUid}
 			onToast={(msg) => partySession.showToast(msg)}
 		/>
 
@@ -456,6 +461,11 @@
 				};
 			}}
 			onMention={handleMention}
+			onOpenGiftForUser={(targetUid) => {
+				tapHaptic(ImpactStyle.Light);
+				lockedGiftTargetUid = targetUid;
+				showGift = true;
+			}}
 			onToggleSpeaker={() => partySession.toggleSpeaker()}
 			onToggleSelfMic={() => void partySession.toggleSelfMic()}
 			onLeaveSelfSeat={() => void partySession.leaveSelfSeat()}

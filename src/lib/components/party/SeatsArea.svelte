@@ -62,6 +62,7 @@
 	>
 		<!-- Circular Seat Slot -->
 		<div
+			data-party-seat-uid={occupied ? seat.uid : undefined}
 			class="relative flex items-center justify-center {isLargeOwner
 				? 'h-[82px] w-[82px]'
 				: 'h-[62px] w-[62px]'}"

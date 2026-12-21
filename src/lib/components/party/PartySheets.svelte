@@ -23,6 +23,7 @@
 		Copy,
 		Crown,
 		Flag,
+		Gift,
 		Loader2,
 		Lock,
 		LockOpen,
@@ -78,6 +79,7 @@
 		onConfirmExit,
 		onSelectMember,
 		onMention,
+		onOpenGiftForUser,
 		onToggleSpeaker,
 		onToggleSelfMic,
 		onLeaveSelfSeat,
@@ -107,6 +109,7 @@
 		onConfirmExit: () => void;
 		onSelectMember: (m: PartyPresenceState) => void;
 		onMention: (username: string) => void;
+		onOpenGiftForUser: (uid: string) => void;
 		onToggleSpeaker: () => void;
 		onToggleSelfMic: () => void;
 		onLeaveSelfSeat: () => void;
@@ -654,7 +657,26 @@
 				</div>
 			{/if}
 
-			<div class="mt-3.5 grid grid-cols-2 gap-2.5">
+			{#if miniDisplay.uid !== myUid && activeSeatForMini}
+				<Button
+					type="button"
+					onclick={() => {
+						const targetUid = miniDisplay.uid;
+						miniTarget = null;
+						onOpenGiftForUser(targetUid);
+					}}
+					class="mt-3.5 h-11 w-full rounded-2xl bg-gradient-to-r from-[#a855f7] via-[#ec4899] to-[#ff2e93] text-xs font-extrabold text-white shadow-[0_6px_18px_rgba(255,46,147,0.35)] hover:brightness-110"
+				>
+					<Gift class="mr-1.5 h-4 w-4" />
+					<span>Send Gift</span>
+				</Button>
+			{/if}
+
+			<div
+				class="grid grid-cols-2 gap-2.5 {miniDisplay.uid !== myUid && activeSeatForMini
+					? 'mt-2.5'
+					: 'mt-3.5'}"
+			>
 				<Button
 					type="button"
 					variant="outline"
@@ -673,12 +695,15 @@
 				{#if miniDisplay.uid !== myUid}
 					<Button
 						type="button"
+						variant={activeSeatForMini ? 'outline' : 'default'}
 						onclick={() => {
 							const targetId = miniDisplay.userId;
 							miniTarget = null;
 							void goto(`/messages?to=${encodeURIComponent(targetId)}`);
 						}}
-						class="h-11 rounded-2xl bg-gradient-to-r from-[#a855f7] via-[#ec4899] to-[#ff2e93] text-xs font-extrabold text-white shadow-md hover:brightness-110"
+						class={activeSeatForMini
+							? 'h-11 rounded-2xl border-fuchsia-400/35 !bg-fuchsia-500/18 text-xs font-extrabold !text-fuchsia-200 hover:!bg-fuchsia-500/25'
+							: 'h-11 rounded-2xl bg-gradient-to-r from-[#a855f7] via-[#ec4899] to-[#ff2e93] text-xs font-extrabold text-white shadow-md hover:brightness-110'}
 					>
 						<MessageCircle class="mr-1.5 h-4 w-4" />
 						<span>Message</span>

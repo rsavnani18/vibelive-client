@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import * as Sheet from '#lib/components/ui/sheet';
 	import type { PartySeatState } from '#lib/party';
 	import {
@@ -15,12 +16,14 @@
 		roomId,
 		myUid = '',
 		seats = [],
+		lockedTargetUid = null,
 		onToast
 	}: {
 		open?: boolean;
 		roomId: string;
 		myUid?: string;
 		seats?: PartySeatState[];
+		lockedTargetUid?: string | null;
 		onToast: (msg: string) => void;
 	} = $props();
 
@@ -33,10 +36,15 @@
 	let selectedGiftId = $state('');
 	let isSending = $state(false);
 
+	let isLockedMode = $derived(Boolean(lockedTargetUid));
 	let seatedUsers = $derived(seats.filter((s) => Boolean(s.uid)));
 	let eligibleTargets = $derived(seatedUsers.filter((s) => s.uid !== myUid));
+	let lockedTargetSeat = $derived(
+		lockedTargetUid ? (eligibleTargets.find((s) => s.uid === lockedTargetUid) ?? null) : null
+	);
 	let allEligibleSelected = $derived(
-		eligibleTargets.length > 0 &&
+		!isLockedMode &&
+			eligibleTargets.length > 0 &&
 			eligibleTargets.every((s) => selectedTargetUids.includes(s.uid))
 	);
 
@@ -54,20 +62,48 @@
 		void Haptics.notification({ type }).catch(() => {});
 	}
 
-	// Reset target selection to NONE every time the sheet opens + refresh live catalog & balance
+	// Only initialize selection & fetch catalog on the false -> true open transition (never re-trigger on catalog state updates)
+	let wasOpen = false;
 	$effect(() => {
-		if (!open) return;
-		selectedTargetUids = [];
-		void loadCatalog();
+		const isOpen = open;
+		const lockedUid = lockedTargetUid;
+		if (isOpen && !wasOpen) {
+			wasOpen = true;
+			untrack(() => {
+				if (lockedUid && lockedUid !== myUid) {
+					const isSeated = eligibleTargets.some((s) => s.uid === lockedUid);
+					selectedTargetUids = isSeated ? [lockedUid] : [];
+				} else {
+					selectedTargetUids = [];
+				}
+				void loadCatalog();
+			});
+		} else if (!isOpen && wasOpen) {
+			wasOpen = false;
+		}
 	});
 
-	// Auto-prune selected targets if someone leaves their seat while sheet is open
+	// Keep selected targets synced if someone leaves a seat while sheet is open
 	$effect(() => {
+		if (!open) return;
 		const validSet = new Set(eligibleTargets.map((s) => s.uid));
-		const filtered = selectedTargetUids.filter((uid) => validSet.has(uid));
-		if (filtered.length !== selectedTargetUids.length) {
-			selectedTargetUids = filtered;
-		}
+		const lockedUid = lockedTargetUid;
+		untrack(() => {
+			if (lockedUid) {
+				const shouldHave = validSet.has(lockedUid) ? [lockedUid] : [];
+				if (
+					shouldHave.length !== selectedTargetUids.length ||
+					shouldHave[0] !== selectedTargetUids[0]
+				) {
+					selectedTargetUids = shouldHave;
+				}
+				return;
+			}
+			const filtered = selectedTargetUids.filter((uid) => validSet.has(uid));
+			if (filtered.length !== selectedTargetUids.length) {
+				selectedTargetUids = filtered;
+			}
+		});
 	});
 
 	async function loadCatalog() {
@@ -88,6 +124,7 @@
 	}
 
 	function handleToggleSeatTarget(seat: PartySeatState) {
+		if (isLockedMode) return;
 		if (seat.uid === myUid) {
 			notifyHaptic(NotificationType.Warning);
 			onToast('You cannot send a gift to yourself');
@@ -102,6 +139,7 @@
 	}
 
 	function handleToggleAllTargets() {
+		if (isLockedMode) return;
 		if (eligibleTargets.length === 0) {
 			onToast('No other seated users available');
 			return;
@@ -122,7 +160,7 @@
 		}
 		if (selectedTargetUids.length === 0) {
 			notifyHaptic(NotificationType.Warning);
-			onToast('Select at least one seated user');
+			onToast(isLockedMode ? 'User is no longer seated' : 'Select at least one seated user');
 			return;
 		}
 		if (walletBalance < totalCost) {
@@ -163,7 +201,19 @@
 				<div class="flex items-center gap-1.5">
 					<Gift class="h-4 w-4 text-fuchsia-400" />
 					<span class="text-xs font-extrabold text-white">Send To</span>
-					{#if selectedTargetUids.length > 0}
+					{#if isLockedMode}
+						{#if lockedTargetSeat}
+							<span
+								class="rounded-full bg-fuchsia-500/25 px-2 py-0.5 text-[10px] font-extrabold text-fuchsia-200"
+							>
+								{lockedTargetSeat.username || `Seat ${lockedTargetSeat.seatNumber}`}
+							</span>
+						{:else}
+							<span class="text-[11px] font-semibold text-rose-300">
+								User left the seat
+							</span>
+						{/if}
+					{:else if selectedTargetUids.length > 0}
 						<span
 							class="rounded-full bg-fuchsia-500/25 px-2 py-0.5 text-[10px] font-extrabold text-fuchsia-200"
 						>
@@ -186,44 +236,19 @@
 				</button>
 			</div>
 
-			<!-- Seated Avatars Strip (None selected by default; self disabled) -->
-			<div class="gift-strip mt-2.5 flex items-center gap-2.5 overflow-x-auto pt-1 pb-1">
-				{#if eligibleTargets.length > 1}
-					<button
-						type="button"
-						onclick={handleToggleAllTargets}
-						class="flex h-11 shrink-0 flex-col items-center justify-center rounded-2xl border px-3 text-[11px] font-extrabold transition active:scale-95 {allEligibleSelected
-							? 'border-fuchsia-400 bg-gradient-to-r from-[#a855f7] to-[#ff2e93] text-white shadow-sm'
-							: 'border-white/15 bg-white/[0.07] text-purple-100'}"
-					>
-						<span>All</span>
-						<span class="text-[9px] font-bold opacity-80">{eligibleTargets.length}</span>
-					</button>
-				{/if}
-
-				{#if seatedUsers.length === 0}
-					<p class="py-2 text-xs text-purple-200/60">No users on seats right now.</p>
-				{:else}
-					{#each seatedUsers as seat (seat.uid)}
-						{@const isSelf = seat.uid === myUid}
-						{@const isSelected = !isSelf && selectedTargetUids.includes(seat.uid)}
-						<button
-							type="button"
-							onclick={() => handleToggleSeatTarget(seat)}
-							class="flex shrink-0 flex-col items-center gap-1 transition active:scale-95 {isSelf
-								? 'opacity-45'
-								: ''}"
-						>
+			{#if isLockedMode}
+				<!-- Single-Recipient Profile Mode: ONLY the selected user's avatar -->
+				<div class="mt-2.5 flex items-center gap-3 pt-1 pb-0.5">
+					{#if lockedTargetSeat}
+						<div class="flex items-center gap-2.5 rounded-2xl border border-fuchsia-400/35 bg-fuchsia-500/12 px-2.5 py-1.5">
 							<div
-								class="relative rounded-full p-[2px] transition {isSelected
-									? 'bg-gradient-to-tr from-amber-400 via-[#ff2e93] to-purple-400 shadow-[0_0_12px_rgba(255,46,147,0.65)]'
-									: 'bg-white/15'}"
+								class="relative rounded-full bg-gradient-to-tr from-amber-400 via-[#ff2e93] to-purple-400 p-[2px] shadow-[0_0_12px_rgba(255,46,147,0.65)]"
 							>
 								<div class="h-10 w-10 overflow-hidden rounded-full border border-[#180724] bg-[#2a0c3d]">
-									{#if seat.avatarUrl}
+									{#if lockedTargetSeat.avatarUrl}
 										<img
-											src={seat.avatarUrl}
-											alt={seat.username}
+											src={lockedTargetSeat.avatarUrl}
+											alt={lockedTargetSeat.username}
 											draggable="false"
 											class="h-full w-full object-cover"
 										/>
@@ -233,28 +258,97 @@
 										</div>
 									{/if}
 								</div>
-
-								{#if isSelected}
-									<span
-										class="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#180724] bg-[#ff2e93] text-white"
-									>
-										<Check class="h-2.5 w-2.5" strokeWidth={3} />
-									</span>
-								{/if}
-
 								<span
-									class="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-black/85 px-1.5 text-[9px] font-extrabold text-white"
+									class="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#180724] bg-[#ff2e93] text-white"
 								>
-									{isSelf ? 'You' : seat.seatNumber}
+									<Check class="h-2.5 w-2.5" strokeWidth={3} />
 								</span>
 							</div>
-							<span class="max-w-[52px] truncate text-[10px] font-semibold text-purple-100/85">
-								{seat.username || `Seat ${seat.seatNumber}`}
-							</span>
+
+							<div class="min-w-0">
+								<p class="max-w-[180px] truncate text-xs font-extrabold text-white">
+									{lockedTargetSeat.username || `Seat ${lockedTargetSeat.seatNumber}`}
+								</p>
+								<p class="text-[10px] font-semibold text-purple-200/70">
+									Seat {lockedTargetSeat.seatNumber}
+								</p>
+							</div>
+						</div>
+					{:else}
+						<p class="py-2 text-xs text-rose-300/85">This user is no longer on a seat.</p>
+					{/if}
+				</div>
+			{:else}
+				<!-- Multi-Recipient Mode: Seated Avatars Strip (None selected by default; self disabled) -->
+				<div class="gift-strip mt-2.5 flex items-center gap-2.5 overflow-x-auto pt-1 pb-1">
+					{#if eligibleTargets.length > 1}
+						<button
+							type="button"
+							onclick={handleToggleAllTargets}
+							class="flex h-11 shrink-0 flex-col items-center justify-center rounded-2xl border px-3 text-[11px] font-extrabold transition active:scale-95 {allEligibleSelected
+								? 'border-fuchsia-400 bg-gradient-to-r from-[#a855f7] to-[#ff2e93] text-white shadow-sm'
+								: 'border-white/15 bg-white/[0.07] text-purple-100'}"
+						>
+							<span>All</span>
+							<span class="text-[9px] font-bold opacity-80">{eligibleTargets.length}</span>
 						</button>
-					{/each}
-				{/if}
-			</div>
+					{/if}
+
+					{#if seatedUsers.length === 0}
+						<p class="py-2 text-xs text-purple-200/60">No users on seats right now.</p>
+					{:else}
+						{#each seatedUsers as seat (seat.uid)}
+							{@const isSelf = seat.uid === myUid}
+							{@const isSelected = !isSelf && selectedTargetUids.includes(seat.uid)}
+							<button
+								type="button"
+								onclick={() => handleToggleSeatTarget(seat)}
+								class="flex shrink-0 flex-col items-center gap-1 transition active:scale-95 {isSelf
+									? 'opacity-45'
+									: ''}"
+							>
+								<div
+									class="relative rounded-full p-[2px] transition {isSelected
+										? 'bg-gradient-to-tr from-amber-400 via-[#ff2e93] to-purple-400 shadow-[0_0_12px_rgba(255,46,147,0.65)]'
+										: 'bg-white/15'}"
+								>
+									<div class="h-10 w-10 overflow-hidden rounded-full border border-[#180724] bg-[#2a0c3d]">
+										{#if seat.avatarUrl}
+											<img
+												src={seat.avatarUrl}
+												alt={seat.username}
+												draggable="false"
+												class="h-full w-full object-cover"
+											/>
+										{:else}
+											<div class="flex h-full w-full items-center justify-center">
+												<UserRound class="h-4 w-4 text-purple-200/75" />
+											</div>
+										{/if}
+									</div>
+
+									{#if isSelected}
+										<span
+											class="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#180724] bg-[#ff2e93] text-white"
+										>
+											<Check class="h-2.5 w-2.5" strokeWidth={3} />
+										</span>
+									{/if}
+
+									<span
+										class="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-black/85 px-1.5 text-[9px] font-extrabold text-white"
+									>
+										{isSelf ? 'You' : seat.seatNumber}
+									</span>
+								</div>
+								<span class="max-w-[52px] truncate text-[10px] font-semibold text-purple-100/85">
+									{seat.username || `Seat ${seat.seatNumber}`}
+								</span>
+							</button>
+						{/each}
+					{/if}
+				</div>
+			{/if}
 		</div>
 
 		<!-- Gift Grid (Clean, scrollable, zero category/premium tags) -->

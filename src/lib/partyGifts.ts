@@ -33,6 +33,7 @@ export interface PartyGiftEvent {
 	senderUid: string;
 	senderName: string;
 	senderAvatarUrl: string;
+	recipientUids: string[];
 	recipientNames: string[];
 	recipientCount: number;
 	createdAt: number;
@@ -51,6 +52,7 @@ export interface SendPartyGiftResponse {
 	totalCost: number;
 	walletBalance: number;
 	richLevel: number;
+	recipientUids: string[];
 	recipientNames: string[];
 	serverTimeMs: number;
 }
@@ -88,6 +90,10 @@ export function parsePartyGiftEvent(id: string, raw: unknown): PartyGiftEvent | 
 	const opacity =
 		Number.isFinite(rawOpacity) && rawOpacity > 0 && rawOpacity <= 1 ? rawOpacity : 1;
 
+	const recipientUids = Array.isArray(r.recipientUids)
+		? r.recipientUids.map((u) => String(u || '').trim()).filter(Boolean)
+		: [];
+
 	const recipientNames = Array.isArray(r.recipientNames)
 		? r.recipientNames.map((n) => String(n || '').trim()).filter(Boolean)
 		: [];
@@ -108,10 +114,15 @@ export function parsePartyGiftEvent(id: string, raw: unknown): PartyGiftEvent | 
 		blendMode,
 		fit,
 		senderUid: typeof r.senderUid === 'string' ? r.senderUid.trim() : '',
-		senderName: typeof r.senderName === 'string' && r.senderName.trim() ? r.senderName.trim() : 'User',
+		senderName:
+			typeof r.senderName === 'string' && r.senderName.trim() ? r.senderName.trim() : 'User',
 		senderAvatarUrl: safeHttpsUrl(typeof r.senderAvatarUrl === 'string' ? r.senderAvatarUrl : ''),
+		recipientUids,
 		recipientNames,
-		recipientCount: Math.max(1, Number(r.recipientCount ?? (recipientNames.length || 1))),
+		recipientCount: Math.max(
+			1,
+			Number(r.recipientCount ?? (recipientUids.length || recipientNames.length || 1))
+		),
 		createdAt: Number(r.createdAt ?? 0)
 	};
 }
@@ -132,7 +143,9 @@ export async function fetchPartyGiftCatalog(): Promise<GiftCatalogResponse> {
 
 	const rawList = Array.isArray(data.gifts) ? data.gifts : [];
 	const gifts: PartyGiftCatalogItem[] = rawList
-		.filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+		.filter((item: unknown): item is Record<string, unknown> =>
+			Boolean(item && typeof item === 'object')
+		)
 		.map((g: Record<string, unknown>) => ({
 			id: String(g.id || '').trim(),
 			name: String(g.name || '').trim(),

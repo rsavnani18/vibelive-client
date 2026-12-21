@@ -26,8 +26,23 @@
 		Parser: new () => SvgaParserInstance;
 	}
 
+	interface FlyingThumbItem {
+		id: string;
+		fromX: number;
+		fromY: number;
+		midX: number;
+		midY: number;
+		dx: number;
+		dy: number;
+		toX: number;
+		toY: number;
+		delayMs: number;
+	}
+
 	const TRANSPARENT_POSTER =
 		'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+	const FLIGHT_DURATION_MS = 780;
+	const FLIGHT_STAGGER_MS = 65;
 
 	let {
 		event = null,
@@ -41,6 +56,7 @@
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let mp4Visible = $state(false);
 	let svgaVisible = $state(false);
+	let flyingThumbs = $state<FlyingThumbItem[]>([]);
 
 	let recipientLabel = $derived.by(() => {
 		if (!event) return '';
@@ -51,11 +67,73 @@
 		return `${names[0]} +${names.length - 1}`;
 	});
 
+	function findSeatCenterByUid(uid: string): { x: number; y: number } | null {
+		if (!uid || typeof document === 'undefined') return null;
+		const nodes = document.querySelectorAll<HTMLElement>('[data-party-seat-uid]');
+		for (const el of nodes) {
+			if (el.getAttribute('data-party-seat-uid') === uid) {
+				const rect = el.getBoundingClientRect();
+				if (rect.width > 0 && rect.height > 0) {
+					return {
+						x: rect.left + rect.width / 2,
+						y: rect.top + rect.height / 2
+					};
+				}
+			}
+		}
+		return null;
+	}
+
+	function buildFlyingThumbs(active: PartyGiftEvent): { items: FlyingThumbItem[]; totalMs: number } {
+		if (typeof window === 'undefined' || !active.recipientUids || active.recipientUids.length === 0) {
+			return { items: [], totalMs: 0 };
+		}
+
+		// Sender origin: sender's seat center, or bottom-center if sender is in audience
+		const senderCenter = findSeatCenterByUid(active.senderUid) ?? {
+			x: window.innerWidth / 2,
+			y: Math.max(120, window.innerHeight - 96)
+		};
+
+		const items: FlyingThumbItem[] = [];
+		for (let i = 0; i < active.recipientUids.length; i++) {
+			const recUid = active.recipientUids[i];
+			const targetCenter = findSeatCenterByUid(recUid);
+			if (!targetCenter) continue;
+
+			const dx = targetCenter.x - senderCenter.x;
+			const dy = targetCenter.y - senderCenter.y;
+			const distance = Math.hypot(dx, dy);
+			const arcLift = Math.min(72, Math.max(34, distance * 0.24));
+
+			items.push({
+				id: `${active.eventId}_${recUid}_${i}`,
+				fromX: senderCenter.x,
+				fromY: senderCenter.y,
+				midX: dx * 0.5,
+				midY: dy * 0.5 - arcLift,
+				dx,
+				dy,
+				toX: targetCenter.x,
+				toY: targetCenter.y,
+				delayMs: i * FLIGHT_STAGGER_MS
+			});
+		}
+
+		if (items.length === 0) {
+			return { items: [], totalMs: 0 };
+		}
+
+		const totalMs = FLIGHT_DURATION_MS + (items.length - 1) * FLIGHT_STAGGER_MS;
+		return { items, totalMs };
+	}
+
 	$effect(() => {
 		const active = event;
 		if (!active) {
 			mp4Visible = false;
 			svgaVisible = false;
+			flyingThumbs = [];
 			return;
 		}
 
@@ -63,6 +141,7 @@
 		let cancelled = false;
 		let audioEl: HTMLAudioElement | null = null;
 		let svgaPlayer: SvgaPlayerInstance | null = null;
+		let flightTimer: ReturnType<typeof setTimeout> | null = null;
 		const revokers: Array<() => void> = [];
 
 		mp4Visible = false;
@@ -71,11 +150,12 @@
 		const completeOnce = () => {
 			if (finished || cancelled) return;
 			finished = true;
+			flyingThumbs = [];
 			onFinished(active.eventId);
 		};
 
 		// Hard safety ceiling so a stalled network file can never freeze the room queue
-		const safetyTimer = setTimeout(completeOnce, 18_000);
+		const safetyTimer = setTimeout(completeOnce, 20_000);
 
 		const stopAudio = () => {
 			if (!audioEl) return;
@@ -88,10 +168,28 @@
 			audioEl = null;
 		};
 
+		// Phase 1: Fly gift thumbnail from sender seat -> receiver seat(s) while preloading media in parallel
+		const { items: flights, totalMs: flightTotalMs } = buildFlyingThumbs(active);
+		flyingThumbs = flights;
+
+		const flightDonePromise =
+			flightTotalMs > 0
+				? new Promise<void>((resolve) => {
+						flightTimer = setTimeout(() => {
+							flightTimer = null;
+							if (!cancelled) {
+								flyingThumbs = [];
+							}
+							resolve();
+						}, flightTotalMs);
+					})
+				: Promise.resolve();
+
 		if (active.format === 'mp4') {
 			const el = videoEl;
 			if (!el) {
 				clearTimeout(safetyTimer);
+				if (flightTimer) clearTimeout(flightTimer);
 				return;
 			}
 
@@ -115,7 +213,11 @@
 			el.addEventListener('error', onError);
 
 			void (async () => {
-				const resolved = await resolveCachedGiftMediaUrl(active.mediaUrl);
+				// Preload MP4 blob while thumbnail is flying
+				const [resolved] = await Promise.all([
+					resolveCachedGiftMediaUrl(active.mediaUrl),
+					flightDonePromise
+				]);
 				revokers.push(resolved.revoke);
 				if (cancelled || !el) return;
 
@@ -143,6 +245,8 @@
 			return () => {
 				cancelled = true;
 				clearTimeout(safetyTimer);
+				if (flightTimer) clearTimeout(flightTimer);
+				flyingThumbs = [];
 				el.removeEventListener('playing', onPlaying);
 				el.removeEventListener('ended', onEnded);
 				el.removeEventListener('error', onError);
@@ -162,11 +266,13 @@
 		const host = svgaHostEl;
 		if (!host) {
 			clearTimeout(safetyTimer);
+			if (flightTimer) clearTimeout(flightTimer);
 			return;
 		}
 
 		void (async () => {
 			try {
+				// Preload svgaplayerweb + SVGA binary + MP3 while thumbnail flies
 				const [svgaImport, resolvedMedia, resolvedSound] = await Promise.all([
 					import('svgaplayerweb'),
 					resolveCachedGiftMediaUrl(active.mediaUrl),
@@ -179,8 +285,29 @@
 				if (cancelled || !host) return;
 
 				const mod = ((svgaImport as { default?: unknown }).default ?? svgaImport) as SvgaModuleLike;
-				host.innerHTML = '';
+				const parser = new mod.Parser();
 
+				const loadVideoItem = (url: string) =>
+					new Promise<unknown>((resolve, reject) => {
+						parser.load(url, resolve, reject);
+					});
+
+				let videoItem: unknown;
+				try {
+					videoItem = await loadVideoItem(resolvedMedia.url);
+				} catch {
+					if (cancelled || resolvedMedia.url === active.mediaUrl) {
+						completeOnce();
+						return;
+					}
+					videoItem = await loadVideoItem(active.mediaUrl);
+				}
+
+				// Wait for thumbnail flight to land before starting full-screen SVGA + sound
+				await flightDonePromise;
+				if (cancelled || !host) return;
+
+				host.innerHTML = '';
 				const player = new mod.Player(host);
 				svgaPlayer = player;
 				player.loops = 1;
@@ -189,39 +316,21 @@
 					player.setContentMode(active.fit === 'cover' ? 'AspectFill' : 'AspectFit');
 				}
 
-				const parser = new mod.Parser();
+				player.setVideoItem(videoItem);
+				player.onFinished(() => {
+					stopAudio();
+					svgaVisible = false;
+					completeOnce();
+				});
 
-				const startWithItem = (videoItem: unknown) => {
-					if (cancelled) return;
-					player.setVideoItem(videoItem);
-					player.onFinished(() => {
-						stopAudio();
-						svgaVisible = false;
-						completeOnce();
-					});
+				if (resolvedSound.url) {
+					audioEl = new Audio(resolvedSound.url);
+					audioEl.volume = 1;
+					void audioEl.play().catch(() => {});
+				}
 
-					if (resolvedSound.url) {
-						audioEl = new Audio(resolvedSound.url);
-						audioEl.volume = 1;
-						void audioEl.play().catch(() => {});
-					}
-
-					svgaVisible = true;
-					player.startAnimation();
-				};
-
-				parser.load(
-					resolvedMedia.url,
-					startWithItem,
-					() => {
-						// Direct CDN fallback if Blob URL fails in any WebView build
-						if (cancelled || resolvedMedia.url === active.mediaUrl) {
-							completeOnce();
-							return;
-						}
-						parser.load(active.mediaUrl, startWithItem, () => completeOnce());
-					}
-				);
+				svgaVisible = true;
+				player.startAnimation();
 			} catch {
 				completeOnce();
 			}
@@ -230,6 +339,8 @@
 		return () => {
 			cancelled = true;
 			clearTimeout(safetyTimer);
+			if (flightTimer) clearTimeout(flightTimer);
+			flyingThumbs = [];
 			stopAudio();
 			if (svgaPlayer) {
 				try {
@@ -248,6 +359,41 @@
 </script>
 
 {#if event}
+	<!-- Phase 1: Flying Thumbnail from Sender Seat -> Receiver Seat(s) -->
+	{#if flyingThumbs.length > 0}
+		<div class="pointer-events-none fixed inset-0 z-[72] overflow-hidden select-none">
+			{#each flyingThumbs as item (item.id)}
+				<!-- Flying Thumbnail with Arc Trajectory -->
+				<div
+					class="gift-fly-thumb fixed"
+					style="left: {item.fromX}px; top: {item.fromY}px; --mid-x: {item.midX}px; --mid-y: {item.midY}px; --dx: {item.dx}px; --dy: {item.dy}px; animation-delay: {item.delayMs}ms;"
+				>
+					<div
+						class="flex h-14 w-14 items-center justify-center rounded-full bg-fuchsia-500/20 p-1.5 shadow-[0_0_24px_rgba(255,46,147,0.85)] ring-2 ring-amber-300/80 backdrop-blur-[2px]"
+					>
+						{#if event.thumbUrl}
+							<img
+								src={event.thumbUrl}
+								alt=""
+								draggable="false"
+								class="h-full w-full object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.65)]"
+							/>
+						{:else}
+							<Gift class="h-7 w-7 text-amber-300" />
+						{/if}
+					</div>
+				</div>
+
+				<!-- Receiver Seat Arrival Glow Burst -->
+				<div
+					class="gift-land-ring fixed rounded-full border-2 border-amber-300/90 shadow-[0_0_22px_rgba(255,46,147,0.9)]"
+					style="left: {item.toX}px; top: {item.toY}px; animation-delay: {item.delayMs + 590}ms;"
+				></div>
+			{/each}
+		</div>
+	{/if}
+
+	<!-- Phase 2: Floating Gift Banner + Full-Screen SVGA / Zero-Icon MP4 Layer -->
 	<div
 		class="pointer-events-none fixed inset-0 z-[65] flex items-center justify-center overflow-hidden select-none"
 	>
@@ -322,6 +468,53 @@
 {/if}
 
 <style>
+	.gift-fly-thumb {
+		will-change: transform, opacity;
+		animation: gift-fly-arc 780ms cubic-bezier(0.22, 0.9, 0.32, 1) both;
+	}
+
+	@keyframes gift-fly-arc {
+		0% {
+			opacity: 0;
+			transform: translate3d(-50%, -50%, 0) scale(0.42);
+		}
+		15% {
+			opacity: 1;
+			transform: translate3d(-50%, -50%, 0) scale(1.1);
+		}
+		55% {
+			opacity: 1;
+			transform: translate3d(calc(-50% + var(--mid-x)), calc(-50% + var(--mid-y)), 0) scale(1.24);
+		}
+		88% {
+			opacity: 1;
+			transform: translate3d(calc(-50% + var(--dx)), calc(-50% + var(--dy)), 0) scale(0.92);
+		}
+		100% {
+			opacity: 0;
+			transform: translate3d(calc(-50% + var(--dx)), calc(-50% + var(--dy)), 0) scale(1.32);
+		}
+	}
+
+	.gift-land-ring {
+		width: 68px;
+		height: 68px;
+		opacity: 0;
+		will-change: transform, opacity;
+		animation: gift-land-burst 300ms ease-out both;
+	}
+
+	@keyframes gift-land-burst {
+		0% {
+			opacity: 0.95;
+			transform: translate3d(-50%, -50%, 0) scale(0.55);
+		}
+		100% {
+			opacity: 0;
+			transform: translate3d(-50%, -50%, 0) scale(1.45);
+		}
+	}
+
 	.gift-banner-in {
 		animation: gift-slide-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
