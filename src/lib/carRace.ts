@@ -1,4 +1,4 @@
-import { apiFetch } from '#lib/apiConfig';
+import { buildGamesWsUrl, gamesApiFetch } from '#lib/apiConfig';
 import { auth } from '#lib/firebase';
 
 export type RaceRoadId = 'expressway' | 'highway' | 'dirt' | 'bumpy' | 'potholes' | 'desert';
@@ -103,22 +103,45 @@ export interface CarRaceHistoryRound {
 	winnerOdds: number;
 	segments: RaceSegmentSpec[];
 	participantsCount: number;
+	winnersCount: number;
 	totalPool: number;
+	totalPrizes: number;
 	settledAtMs: number;
 	results: CarRaceHistoryEntry[];
+}
+
+export interface CarRaceMyHistoryEntry {
+	roundId: string;
+	roundNumber: number;
+	timeMs: number;
+	winnerCarId?: RaceCarId;
+	winnerCarName?: string;
+	myBet: number;
+	myPrize: number;
+	payoutStatus: string;
+}
+
+export interface DailyWagerLeaderboardEntry {
+	rank: number;
+	uid: string;
+	userId?: string;
+	username: string;
+	avatarUrl: string;
+	richLevel: number;
+	totalWagered: number;
+	betsCount: number;
+}
+
+export interface DailyWagerLeaderboardResponse {
+	dateKey: string;
+	entries: DailyWagerLeaderboardEntry[];
+	me: DailyWagerLeaderboardEntry | null;
 }
 
 export interface CarRaceStateApiResponse {
 	state: CarRacePublicState;
 	walletBalance: number;
 	myBets: Record<string, number>;
-	serverTimeMs: number;
-	estimatedOffsetMs: number;
-}
-
-export interface CarRaceTickApiResponse {
-	state: CarRacePublicState;
-	walletBalance: number;
 	serverTimeMs: number;
 	estimatedOffsetMs: number;
 }
@@ -134,10 +157,25 @@ export interface CarRaceBetApiResponse {
 	estimatedOffsetMs: number;
 }
 
+export interface CarRacePayoutEvent {
+	roundId: string;
+	winAmount: number;
+	walletBalance: number;
+	serverTimeMs: number;
+}
+
+export interface CarRaceWSHandlers {
+	onState: (
+		state: CarRacePublicState,
+		estimatedOffsetMs: number,
+		myBets?: Record<string, number>
+	) => void;
+	onPayout?: (event: CarRacePayoutEvent) => void;
+	onStatus?: (connected: boolean) => void;
+}
+
 const ASSET_BASE = '/car-race/car-race-assets-pack';
 
-export const RACE_RTDB_CURRENT_PATH = 'games/car_race/current';
-export const RACE_RTDB_HISTORY_PATH = 'games/car_race/history';
 export const RACE_RESULT_SOUND_URL = '/car-race/mixkit-retro-game-notification-212.wav';
 
 export const RACE_MIN_BET = 100;
@@ -370,6 +408,16 @@ export function formatRaceOdds(odds: number): string {
 	return num.toFixed(1);
 }
 
+export function formatRaceHistoryTime(ms: number): string {
+	if (!Number.isFinite(ms) || ms <= 0) return '—';
+	const d = new Date(ms);
+	const mm = String(d.getMonth() + 1).padStart(2, '0');
+	const dd = String(d.getDate()).padStart(2, '0');
+	const hh = String(d.getHours()).padStart(2, '0');
+	const min = String(d.getMinutes()).padStart(2, '0');
+	return `${mm}.${dd} ${hh}:${min}`;
+}
+
 export function computeRaceBetSlabs(availableDiamonds: number): number[] {
 	const cap = Math.min(RACE_MAX_BET, Math.max(0, Math.floor(Number(availableDiamonds) || 0)));
 	if (cap < RACE_MIN_BET) return [];
@@ -537,6 +585,9 @@ export function parseCarRaceHistoryRound(raw: unknown): CarRaceHistoryRound | nu
 		})
 	);
 
+	const fallbackWinners = results.filter((x) => x.winAmount > 0).length;
+	const fallbackPrizes = results.reduce((sum, x) => sum + x.winAmount, 0);
+
 	return {
 		roundId,
 		roundNumber: Math.max(0, Number(r.roundNumber ?? 0)),
@@ -546,9 +597,50 @@ export function parseCarRaceHistoryRound(raw: unknown): CarRaceHistoryRound | nu
 		winnerOdds: Number(r.winnerOdds ?? 0),
 		segments: parseSegments(r.segments),
 		participantsCount: Math.max(0, Number(r.participantsCount ?? 0)),
+		winnersCount: Math.max(0, Number(r.winnersCount ?? fallbackWinners)),
 		totalPool: Math.max(0, Number(r.totalPool ?? 0)),
+		totalPrizes: Math.max(0, Number(r.totalPrizes ?? fallbackPrizes)),
 		settledAtMs: Number(r.settledAtMs ?? 0),
 		results
+	};
+}
+
+function parseMyHistoryEntry(raw: unknown): CarRaceMyHistoryEntry | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const r = raw as Record<string, unknown>;
+	const roundId = typeof r.roundId === 'string' ? r.roundId.trim() : '';
+	if (!roundId) return null;
+
+	const winCarStr = String(r.winnerCarId ?? '').trim();
+	const winnerCarId = isRaceCarId(winCarStr) ? winCarStr : undefined;
+
+	return {
+		roundId,
+		roundNumber: Math.max(0, Number(r.roundNumber ?? 0)),
+		timeMs: Number(r.timeMs ?? 0),
+		winnerCarId,
+		winnerCarName: typeof r.winnerCarName === 'string' ? r.winnerCarName.trim() : undefined,
+		myBet: Math.max(0, Number(r.myBet ?? 0)),
+		myPrize: Math.max(0, Number(r.myPrize ?? 0)),
+		payoutStatus: String(r.payoutStatus ?? 'pending')
+	};
+}
+
+function parseDailyWagerEntry(raw: unknown): DailyWagerLeaderboardEntry | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const r = raw as Record<string, unknown>;
+	const uid = typeof r.uid === 'string' ? r.uid.trim() : '';
+	if (!uid) return null;
+
+	return {
+		rank: Math.max(1, Number(r.rank ?? 1)),
+		uid,
+		userId: typeof r.userId === 'string' ? r.userId.trim() : undefined,
+		username: String(r.username ?? 'User').trim() || 'User',
+		avatarUrl: String(r.avatarUrl ?? '').trim(),
+		richLevel: Math.max(0, Number(r.richLevel ?? 0)),
+		totalWagered: Math.max(0, Number(r.totalWagered ?? 0)),
+		betsCount: Math.max(0, Number(r.betsCount ?? 0))
 	};
 }
 
@@ -570,7 +662,7 @@ async function requireIdToken(): Promise<string> {
 export async function fetchCarRaceState(): Promise<CarRaceStateApiResponse> {
 	const idToken = await requireIdToken();
 	const t0 = Date.now();
-	const res = await apiFetch('/games/car-race/state', {
+	const res = await gamesApiFetch('/games/car-race/state', {
 		headers: { Authorization: `Bearer ${idToken}` }
 	});
 	const t1 = Date.now();
@@ -586,33 +678,10 @@ export async function fetchCarRaceState(): Promise<CarRaceStateApiResponse> {
 	return {
 		state: parsedState,
 		walletBalance: Math.max(0, Number(data.walletBalance ?? 0)),
-		myBets: data.myBets && typeof data.myBets === 'object' ? (data.myBets as Record<string, number>) : {},
-		serverTimeMs,
-		estimatedOffsetMs: serverTimeMs - Math.round((t0 + t1) / 2)
-	};
-}
-
-export async function tickCarRace(): Promise<CarRaceTickApiResponse> {
-	const idToken = await requireIdToken();
-	const t0 = Date.now();
-	const res = await apiFetch('/games/car-race/tick', {
-		method: 'POST',
-		retryOnFailover: false,
-		headers: { Authorization: `Bearer ${idToken}` }
-	});
-	const t1 = Date.now();
-	const data = await res.json().catch(() => ({}));
-	if (!res.ok) {
-		throw new Error(data.error || 'Race sync failed.');
-	}
-	const parsedState = parseCarRacePublicState(data.state);
-	if (!parsedState) {
-		throw new Error('Invalid race state received.');
-	}
-	const serverTimeMs = Number(data.serverTimeMs ?? t1);
-	return {
-		state: parsedState,
-		walletBalance: Math.max(0, Number(data.walletBalance ?? 0)),
+		myBets:
+			data.myBets && typeof data.myBets === 'object'
+				? (data.myBets as Record<string, number>)
+				: {},
 		serverTimeMs,
 		estimatedOffsetMs: serverTimeMs - Math.round((t0 + t1) / 2)
 	};
@@ -625,7 +694,7 @@ export async function placeCarRaceBet(
 ): Promise<CarRaceBetApiResponse> {
 	const idToken = await requireIdToken();
 	const t0 = Date.now();
-	const res = await apiFetch('/games/car-race/bet', {
+	const res = await gamesApiFetch('/games/car-race/bet', {
 		method: 'POST',
 		retryOnFailover: false,
 		headers: {
@@ -650,7 +719,10 @@ export async function placeCarRaceBet(
 		roundId: String(data.roundId ?? roundId),
 		totalBet: Math.max(0, Number(data.totalBet ?? 0)),
 		walletBalance: Math.max(0, Number(data.walletBalance ?? 0)),
-		myBets: data.myBets && typeof data.myBets === 'object' ? (data.myBets as Record<string, number>) : {},
+		myBets:
+			data.myBets && typeof data.myBets === 'object'
+				? (data.myBets as Record<string, number>)
+				: {},
 		state: parseCarRacePublicState(data.state) ?? undefined,
 		serverTimeMs,
 		estimatedOffsetMs: serverTimeMs - Math.round((t0 + t1) / 2)
@@ -659,7 +731,7 @@ export async function placeCarRaceBet(
 
 export async function fetchCarRaceHistory(): Promise<CarRaceHistoryRound[]> {
 	const idToken = await requireIdToken();
-	const res = await apiFetch('/games/car-race/history', {
+	const res = await gamesApiFetch('/games/car-race/history', {
 		headers: { Authorization: `Bearer ${idToken}` }
 	});
 	const data = await res.json().catch(() => ({}));
@@ -670,4 +742,154 @@ export async function fetchCarRaceHistory(): Promise<CarRaceHistoryRound[]> {
 		.map((item) => parseCarRaceHistoryRound(item))
 		.filter((item): item is CarRaceHistoryRound => Boolean(item))
 		.sort((a, b) => b.settledAtMs - a.settledAtMs);
+}
+
+export async function fetchCarRaceMyHistory(): Promise<CarRaceMyHistoryEntry[]> {
+	const idToken = await requireIdToken();
+	const res = await gamesApiFetch('/games/car-race/my-history', {
+		headers: { Authorization: `Bearer ${idToken}` }
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		throw new Error(data.error || 'Unable to load your history.');
+	}
+	return asArray(data.history)
+		.map((item) => parseMyHistoryEntry(item))
+		.filter((item): item is CarRaceMyHistoryEntry => Boolean(item))
+		.sort((a, b) => b.timeMs - a.timeMs);
+}
+
+export async function fetchDailyWagerLeaderboard(
+	limit = 50
+): Promise<DailyWagerLeaderboardResponse> {
+	const idToken = await requireIdToken();
+	const res = await gamesApiFetch(`/leaderboard/daily-wager?limit=${encodeURIComponent(limit)}`, {
+		headers: { Authorization: `Bearer ${idToken}` }
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		throw new Error(data.error || 'Unable to load daily ranking.');
+	}
+	const entries = asArray(data.entries)
+		.map((item) => parseDailyWagerEntry(item))
+		.filter((item): item is DailyWagerLeaderboardEntry => Boolean(item));
+	const me = parseDailyWagerEntry(data.me);
+	return {
+		dateKey: String(data.dateKey ?? ''),
+		entries,
+		me
+	};
+}
+
+export function connectCarRaceWS(handlers: CarRaceWSHandlers): () => void {
+	let closed = false;
+	let socket: WebSocket | null = null;
+	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	let pingTimer: ReturnType<typeof setInterval> | null = null;
+	let attempt = 0;
+
+	const clearTimers = () => {
+		if (reconnectTimer) {
+			clearTimeout(reconnectTimer);
+			reconnectTimer = null;
+		}
+		if (pingTimer) {
+			clearInterval(pingTimer);
+			pingTimer = null;
+		}
+	};
+
+	const scheduleReconnect = () => {
+		if (closed) return;
+		const delay = Math.min(4000, 1200 * Math.max(1, attempt));
+		attempt += 1;
+		reconnectTimer = setTimeout(() => {
+			void openSocket();
+		}, delay);
+	};
+
+	const openSocket = async () => {
+		if (closed || typeof WebSocket === 'undefined') return;
+		try {
+			const idToken = await requireIdToken();
+			const url = await buildGamesWsUrl('car_race', idToken);
+			if (closed) return;
+
+			const ws = new WebSocket(url);
+			socket = ws;
+
+			ws.onopen = () => {
+				if (closed) {
+					ws.close();
+					return;
+				}
+				attempt = 0;
+				handlers.onStatus?.(true);
+				pingTimer = setInterval(() => {
+					if (ws.readyState === WebSocket.OPEN) {
+						ws.send('ping');
+					}
+				}, 25_000);
+			};
+
+			ws.onmessage = (event) => {
+				if (closed || typeof event.data !== 'string') return;
+				try {
+					const msg = JSON.parse(event.data) as Record<string, unknown>;
+					const now = Date.now();
+					const serverTimeMs = Number(msg.serverTimeMs ?? now);
+					const offsetMs = Number.isFinite(serverTimeMs) ? serverTimeMs - now : 0;
+
+					if (msg.type === 'race_state') {
+						const parsed = parseCarRacePublicState(msg.state);
+						if (!parsed) return;
+						const myBets =
+							msg.myBets && typeof msg.myBets === 'object'
+								? (msg.myBets as Record<string, number>)
+								: undefined;
+						handlers.onState(parsed, offsetMs, myBets);
+					} else if (msg.type === 'race_payout') {
+						handlers.onPayout?.({
+							roundId: String(msg.roundId ?? ''),
+							winAmount: Math.max(0, Number(msg.winAmount ?? 0)),
+							walletBalance: Math.max(0, Number(msg.walletBalance ?? 0)),
+							serverTimeMs
+						});
+					}
+				} catch {
+					// Ignore malformed WS frame
+				}
+			};
+
+			ws.onerror = () => {
+				// onclose triggers reconnect
+			};
+
+			ws.onclose = () => {
+				clearTimers();
+				handlers.onStatus?.(false);
+				if (!closed) {
+					scheduleReconnect();
+				}
+			};
+		} catch {
+			handlers.onStatus?.(false);
+			scheduleReconnect();
+		}
+	};
+
+	void openSocket();
+
+	return () => {
+		closed = true;
+		clearTimers();
+		if (socket) {
+			try {
+				socket.close();
+			} catch {
+				// Ignore close error
+			}
+			socket = null;
+		}
+	};
 }

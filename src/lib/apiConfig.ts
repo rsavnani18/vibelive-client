@@ -6,6 +6,7 @@ export type AppMode = 'debug' | 'production';
 export interface AppRemoteConfig {
 	apiBaseUrl: string;
 	fallbackApiUrls: string[];
+	gamesApiBaseUrl: string;
 	imagekitPublicKey: string;
 	zegoAppId: string;
 	zegoServerUrl: string;
@@ -69,6 +70,7 @@ function normalizeZegoServerUrl(raw: string): string {
 }
 
 const ENV_API_BASE_URL = normalizeBaseUrl(__DEBUG_API_BASE_URL__);
+const ENV_GAMES_API_BASE_URL = normalizeBaseUrl(__DEBUG_GAMES_API_BASE_URL__);
 const ENV_IMAGEKIT_PUBLIC_KEY = __DEBUG_IMAGEKIT_PUBLIC_KEY__.trim();
 const ENV_ZEGO_APP_ID = normalizeZegoAppId(__DEBUG_ZEGO_APP_ID__);
 const ENV_ZEGO_SERVER_URL = normalizeZegoServerUrl(__DEBUG_ZEGO_SERVER_URL__);
@@ -80,6 +82,7 @@ export function isDebugMode(): boolean {
 const DEFAULT_CONFIG: AppRemoteConfig = {
 	apiBaseUrl: '',
 	fallbackApiUrls: [],
+	gamesApiBaseUrl: '',
 	imagekitPublicKey: '',
 	zegoAppId: '',
 	zegoServerUrl: '',
@@ -97,6 +100,7 @@ const DEFAULT_CONFIG: AppRemoteConfig = {
 const DEBUG_CONFIG: AppRemoteConfig = {
 	...DEFAULT_CONFIG,
 	apiBaseUrl: ENV_API_BASE_URL,
+	gamesApiBaseUrl: ENV_GAMES_API_BASE_URL,
 	imagekitPublicKey: ENV_IMAGEKIT_PUBLIC_KEY,
 	zegoAppId: ENV_ZEGO_APP_ID,
 	zegoServerUrl: ENV_ZEGO_SERVER_URL,
@@ -111,6 +115,7 @@ function readCachedConfig(): AppRemoteConfig {
 		if (!raw) return { ...DEFAULT_CONFIG };
 		const parsed = JSON.parse(raw) as Partial<AppRemoteConfig>;
 		const apiBaseUrl = normalizeBaseUrl(parsed.apiBaseUrl || '');
+		const gamesApiBaseUrl = normalizeBaseUrl(parsed.gamesApiBaseUrl || '');
 		const fallbackApiUrls = Array.isArray(parsed.fallbackApiUrls)
 			? parsed.fallbackApiUrls.map((u) => normalizeBaseUrl(String(u))).filter(Boolean)
 			: [];
@@ -122,6 +127,7 @@ function readCachedConfig(): AppRemoteConfig {
 		return {
 			apiBaseUrl,
 			fallbackApiUrls,
+			gamesApiBaseUrl,
 			imagekitPublicKey:
 				typeof parsed.imagekitPublicKey === 'string' ? parsed.imagekitPublicKey.trim() : '',
 			zegoAppId:
@@ -200,6 +206,7 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 		rc.defaultConfig = {
 			api_base_url: DEFAULT_CONFIG.apiBaseUrl,
 			fallback_api_urls: JSON.stringify(DEFAULT_CONFIG.fallbackApiUrls),
+			games_api_base_url: DEFAULT_CONFIG.gamesApiBaseUrl,
 			imagekit_public_key: DEFAULT_CONFIG.imagekitPublicKey,
 			zego_app_id: DEFAULT_CONFIG.zegoAppId,
 			zego_server_url: DEFAULT_CONFIG.zegoServerUrl,
@@ -220,6 +227,7 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 
 		const apiBaseUrl = normalizeBaseUrl(getValue(rc, 'api_base_url').asString());
 		const fallbackApiUrls = parseFallbackList(getValue(rc, 'fallback_api_urls').asString());
+		const gamesApiBaseUrl = normalizeBaseUrl(getValue(rc, 'games_api_base_url').asString());
 		const imagekitPublicKey = getValue(rc, 'imagekit_public_key').asString().trim();
 		const zegoAppId = normalizeZegoAppId(getValue(rc, 'zego_app_id').asString());
 		const zegoServerUrl = normalizeZegoServerUrl(getValue(rc, 'zego_server_url').asString());
@@ -232,6 +240,7 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 		const next: AppRemoteConfig = {
 			apiBaseUrl: apiBaseUrl || currentConfig.apiBaseUrl,
 			fallbackApiUrls,
+			gamesApiBaseUrl: gamesApiBaseUrl || currentConfig.gamesApiBaseUrl,
 			imagekitPublicKey: imagekitPublicKey || currentConfig.imagekitPublicKey,
 			zegoAppId: zegoAppId || currentConfig.zegoAppId,
 			zegoServerUrl: zegoServerUrl || currentConfig.zegoServerUrl,
@@ -272,6 +281,24 @@ export function getAppConfig(): AppRemoteConfig {
 export function getCurrentApiBaseUrl(): string {
 	if (IS_DEBUG_MODE) return ENV_API_BASE_URL;
 	return activeBaseUrl || currentConfig.apiBaseUrl;
+}
+
+export function getGamesApiBaseUrl(): string {
+	if (IS_DEBUG_MODE) return ENV_GAMES_API_BASE_URL;
+	return currentConfig.gamesApiBaseUrl;
+}
+
+export async function ensureGamesApiBaseUrl(): Promise<string> {
+	if (IS_DEBUG_MODE) return ENV_GAMES_API_BASE_URL;
+	if (currentConfig.gamesApiBaseUrl) return currentConfig.gamesApiBaseUrl;
+	await initRemoteConfig().catch(() => {});
+	if (currentConfig.gamesApiBaseUrl) return currentConfig.gamesApiBaseUrl;
+	const refreshed = await refreshRemoteConfig(true, true);
+	return refreshed.gamesApiBaseUrl;
+}
+
+function getGamesOriginUrl(baseUrl: string): string {
+	return baseUrl.replace(/\/api\/v1\/?$/i, '').replace(/\/+$/, '');
 }
 
 export function getImageKitPublicKey(): string {
@@ -490,6 +517,53 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}): Pro
 
 	if (lastResponse) return lastResponse;
 	throw lastError ?? new Error('Unable to reach VibeLive server');
+}
+
+export async function gamesApiFetch(
+	path: string,
+	options: ApiFetchOptions = {}
+): Promise<Response> {
+	const { retryOnFailover: _ignored, ...init } = options;
+	const baseUrl = await ensureGamesApiBaseUrl();
+	if (!baseUrl) {
+		throw new Error(
+			IS_DEBUG_MODE
+				? 'PUBLIC_GAMES_API_BASE_URL is missing in .env for debug mode.'
+				: 'Games server is currently unavailable.'
+		);
+	}
+
+	const timeoutMs = Math.max(
+		IS_DEBUG_MODE ? DEBUG_CONFIG.apiTimeoutMs : currentConfig.apiTimeoutMs,
+		20000
+	);
+	return await fetchWithTimeout(buildTargetUrl(baseUrl, path), init, timeoutMs);
+}
+
+export async function buildGamesWsUrl(gameId: string, idToken: string): Promise<string> {
+	const baseUrl = await ensureGamesApiBaseUrl();
+	if (!baseUrl) {
+		throw new Error(
+			IS_DEBUG_MODE
+				? 'PUBLIC_GAMES_API_BASE_URL is missing in .env for debug mode.'
+				: 'Games server is currently unavailable.'
+		);
+	}
+
+	const origin = getGamesOriginUrl(baseUrl);
+	const wsOrigin = origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+	return `${wsOrigin}/ws/games/${encodeURIComponent(gameId)}?token=${encodeURIComponent(idToken)}`;
+}
+
+export async function wakeGamesEngine(): Promise<void> {
+	try {
+		const baseUrl = await ensureGamesApiBaseUrl();
+		if (!baseUrl) return;
+		const origin = getGamesOriginUrl(baseUrl);
+		await fetchWithTimeout(`${origin}/health`, { method: 'GET' }, 8000);
+	} catch {
+		// Silent wake-up ping
+	}
 }
 
 function compareSemver(a: string, b: string): number {

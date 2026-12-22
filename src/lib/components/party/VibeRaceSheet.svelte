@@ -7,29 +7,32 @@
 		RACE_RESULT_SOUND_URL,
 		RACE_ROADS,
 		RACE_ROAD_MAP,
-		RACE_RTDB_CURRENT_PATH,
 		RACE_UI_ASSETS,
 		computeDefaultBetAmount,
 		computeRaceBetSlabs,
+		connectCarRaceWS,
 		fetchCarRaceHistory,
+		fetchCarRaceMyHistory,
 		fetchCarRaceState,
+		fetchDailyWagerLeaderboard,
 		formatRaceDiamonds,
+		formatRaceHistoryTime,
 		formatRaceOdds,
 		getSpeedRankForRoad,
-		parseCarRacePublicState,
 		placeCarRaceBet,
 		splitTotalBetAcrossCars,
-		tickCarRace,
 		type CarRaceHistoryRound,
+		type CarRaceMyHistoryEntry,
 		type CarRacePublicState,
+		type DailyWagerLeaderboardEntry,
 		type RaceCarId,
 		type RacePhase,
 		type RaceRoadId
 	} from '#lib/carRace';
-	import { rtdb } from '#lib/firebase';
 	import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 	import {
 		ChevronLeft,
+		ChevronRight,
 		Clock,
 		Gem,
 		HelpCircle,
@@ -41,15 +44,14 @@
 		Users,
 		X
 	} from '@lucide/svelte';
-	import { onValue, ref as rtdbRef, type Unsubscribe } from 'firebase/database';
 
-	type SubSheetKind = 'speed' | 'rules' | 'history' | null;
+	type SubSheetKind = 'speed' | 'rules' | 'history' | 'leaderboard' | null;
+	type HistoryTab = 'all' | 'mine';
 
 	const LAST_BET_STORAGE_KEY = 'viberace_last_bet_amt';
 	const LANE_HEIGHT_PX = 48;
 	const TRACK_HEIGHT_PX = LANE_HEIGHT_PX * 3;
 	const CAR_LEN_PX = 68;
-	const BETTING_TICK_INTERVAL_MS = 1800;
 
 	function phaseRank(phase: RacePhase): number {
 		if (phase === 'betting') return 0;
@@ -82,6 +84,8 @@
 	let raceState = $state<CarRacePublicState | null>(null);
 	let walletBalance = $state(0);
 	let myBets = $state<Record<string, number>>({});
+	let serverWinByRound = $state<Record<string, number>>({});
+	let visualResultRoundId = $state('');
 	let isLoading = $state(false);
 	let loadError = $state('');
 
@@ -93,10 +97,23 @@
 	let activeSubSheet = $state<SubSheetKind>(null);
 	let speedRankRoadId = $state<RaceRoadId>('highway');
 
+	// History & My History state
+	let historyTab = $state<HistoryTab>('all');
 	let historyRounds = $state<CarRaceHistoryRound[]>([]);
 	let historyLoading = $state(false);
 	let historyError = $state('');
 	let selectedHistoryRoundId = $state('');
+
+	let myHistoryRows = $state<CarRaceMyHistoryEntry[]>([]);
+	let myHistoryLoading = $state(false);
+	let myHistoryError = $state('');
+
+	// Daily Bet Wager Leaderboard state (Left Trophy button)
+	let dailyRankDateKey = $state('');
+	let dailyRankEntries = $state<DailyWagerLeaderboardEntry[]>([]);
+	let dailyRankMe = $state<DailyWagerLeaderboardEntry | null>(null);
+	let dailyRankLoading = $state(false);
+	let dailyRankError = $state('');
 
 	let bettingRemSec = $state(0);
 	let resultRemSec = $state(0);
@@ -114,10 +131,7 @@
 	let sawBettingForRoundId = '';
 	let syncedResultRoundId = '';
 	let playedResultSoundRoundId = '';
-	let tickInFlight = false;
-	let pendingBoundaryTick = false;
-	let betMutationSeq = 0;
-	let lastBoundaryTriggerKey = '';
+	let fallbackSyncKey = '';
 	let preloadedAssets = false;
 	let resultAudio: HTMLAudioElement | null = null;
 	let audioUnlocked = false;
@@ -146,8 +160,20 @@
 		Object.values(myBets).reduce((sum, val) => sum + (Number(val) || 0), 0)
 	);
 
+	let isShowingResult = $derived(
+		Boolean(
+			raceState &&
+				(raceState.phase === 'result' ||
+					(raceState.phase === 'racing' &&
+						visualResultRoundId === raceState.roundId &&
+						Boolean(raceState.winnerCarId)))
+		)
+	);
+
 	let myRoundWinAmount = $derived.by(() => {
-		if (!raceState || raceState.phase !== 'result' || !raceState.winnerCarId) return 0;
+		if (!raceState || !isShowingResult || !raceState.winnerCarId) return 0;
+		const exact = serverWinByRound[raceState.roundId];
+		if (typeof exact === 'number' && exact >= 0) return exact;
 		const winBet = Number(myBets[raceState.winnerCarId] ?? 0);
 		const odds = Number(raceState.winnerOdds ?? 0);
 		if (winBet <= 0 || odds <= 0) return 0;
@@ -163,6 +189,7 @@
 	let activeRacingRoundId = $derived(
 		open &&
 		raceState?.phase === 'racing' &&
+		visualResultRoundId !== raceState.roundId &&
 		raceState.segments &&
 		raceState.segments.length >= 3 &&
 		raceState.tracks
@@ -282,40 +309,6 @@
 		activeSubSheet = null;
 	}
 
-	function fireTickNow(isBoundary = false) {
-		if (tickInFlight) {
-			if (isBoundary) {
-				pendingBoundaryTick = true;
-			}
-			return;
-		}
-		tickInFlight = true;
-		pendingBoundaryTick = false;
-		const seqAtStart = betMutationSeq;
-		void tickCarRace()
-			.then((res) => {
-				if (!open) return;
-				if (seqAtStart === betMutationSeq && !isPlacingBet) {
-					walletBalance = res.walletBalance;
-				}
-				applyIncomingState(res.state, res.estimatedOffsetMs);
-			})
-			.catch(() => {})
-			.finally(() => {
-				tickInFlight = false;
-				if (pendingBoundaryTick && open) {
-					pendingBoundaryTick = false;
-					fireTickNow(true);
-				}
-			});
-	}
-
-	function triggerBoundaryOnce(key: string) {
-		if (lastBoundaryTriggerKey === key) return;
-		lastBoundaryTriggerKey = key;
-		fireTickNow(true);
-	}
-
 	function refreshCountdowns(cur: CarRacePublicState | null) {
 		if (!cur) return;
 		const now = Date.now() + serverOffsetMs;
@@ -326,6 +319,21 @@
 			const nextSec = Math.max(0, Math.ceil((cur.resultEndAtMs - now) / 1000));
 			if (nextSec !== resultRemSec) resultRemSec = nextSec;
 		}
+	}
+
+	function fallbackResyncOnce(key: string) {
+		if (fallbackSyncKey === key || !open) return;
+		fallbackSyncKey = key;
+		void fetchCarRaceState()
+			.then((res) => {
+				if (!open) return;
+				if (!isPlacingBet) {
+					walletBalance = res.walletBalance;
+					myBets = res.myBets;
+				}
+				applyIncomingState(res.state, res.estimatedOffsetMs);
+			})
+			.catch(() => {});
 	}
 
 	function applyIncomingState(
@@ -342,12 +350,10 @@
 
 		const cur = raceState;
 		if (!forceAccept && cur) {
-			// STRICT MONOTONIC GUARD: Never flip back to an older round (fixes revealed road flipping!)
 			if (next.roundNumber > 0 && cur.roundNumber > 0 && next.roundNumber < cur.roundNumber) {
 				return;
 			}
 			if (next.roundId === cur.roundId) {
-				// Never flip backwards from racing -> betting or result -> racing
 				if (phaseRank(next.phase) < phaseRank(cur.phase)) {
 					return;
 				}
@@ -370,7 +376,8 @@
 			selectedCarIds = [];
 			isBetConfirmOpen = false;
 			syncedResultRoundId = '';
-			lastBoundaryTriggerKey = '';
+			visualResultRoundId = '';
+			fallbackSyncKey = '';
 		}
 
 		if (next.phase === 'betting') {
@@ -387,6 +394,7 @@
 		}
 
 		if (next.phase === 'result') {
+			visualResultRoundId = next.roundId;
 			playResultSoundOnce(next.roundId);
 
 			if (prevPhase !== 'result' && syncedResultRoundId !== next.roundId) {
@@ -418,19 +426,64 @@
 		}
 	}
 
-	async function openHistorySheet() {
-		tapHaptic(ImpactStyle.Light);
-		selectedHistoryRoundId = '';
-		activeSubSheet = 'history';
+	async function loadAllHistory() {
 		historyLoading = true;
 		historyError = '';
 		try {
-			const list = await fetchCarRaceHistory();
-			historyRounds = list;
+			historyRounds = await fetchCarRaceHistory();
 		} catch (err: unknown) {
 			historyError = err instanceof Error ? err.message : 'Unable to load history.';
 		} finally {
 			historyLoading = false;
+		}
+	}
+
+	async function loadMyHistory() {
+		myHistoryLoading = true;
+		myHistoryError = '';
+		try {
+			myHistoryRows = await fetchCarRaceMyHistory();
+		} catch (err: unknown) {
+			myHistoryError = err instanceof Error ? err.message : 'Unable to load your history.';
+		} finally {
+			myHistoryLoading = false;
+		}
+	}
+
+	async function openHistorySheet() {
+		tapHaptic(ImpactStyle.Light);
+		selectedHistoryRoundId = '';
+		historyTab = 'all';
+		activeSubSheet = 'history';
+		void loadAllHistory();
+	}
+
+	function switchHistoryTab(tab: HistoryTab) {
+		if (historyTab === tab) return;
+		tapHaptic(ImpactStyle.Light);
+		selectedHistoryRoundId = '';
+		historyTab = tab;
+		if (tab === 'all') {
+			void loadAllHistory();
+		} else {
+			void loadMyHistory();
+		}
+	}
+
+	async function openLeaderboardSheet() {
+		tapHaptic(ImpactStyle.Light);
+		activeSubSheet = 'leaderboard';
+		dailyRankLoading = true;
+		dailyRankError = '';
+		try {
+			const res = await fetchDailyWagerLeaderboard(50);
+			dailyRankDateKey = res.dateKey;
+			dailyRankEntries = res.entries;
+			dailyRankMe = res.me;
+		} catch (err: unknown) {
+			dailyRankError = err instanceof Error ? err.message : 'Unable to load daily ranking.';
+		} finally {
+			dailyRankLoading = false;
 		}
 	}
 
@@ -537,9 +590,9 @@
 		const hadPrevBet = myRoundTotalBet > 0;
 
 		isPlacingBet = true;
-		betMutationSeq += 1;
 		tapHaptic(ImpactStyle.Medium);
 
+		// Instant optimistic diamond deduction (auto-refunded in UI if API rejects)
 		walletBalance = Math.max(0, prevWallet - betTotal);
 		const optimisticMyBets: Record<string, number> = { ...prevMyBets };
 		for (const [cid, amt] of Object.entries(betSplit)) {
@@ -550,12 +603,16 @@
 		const nextTotalPool = prevState.totalPool + betTotal;
 		raceState = {
 			...prevState,
-			participantsCount: hadPrevBet ? prevState.participantsCount : prevState.participantsCount + 1,
+			participantsCount: hadPrevBet
+				? prevState.participantsCount
+				: prevState.participantsCount + 1,
 			totalPool: nextTotalPool,
 			cars: prevState.cars.map((car) => {
 				const nextPool = car.pool + (betSplit[car.carId] ?? 0);
-				const rawOdds = nextPool > 0 ? (nextTotalPool * 0.92) / nextPool : car.standardOdds;
-				const clampedOdds = Math.round(Math.min(15, Math.max(1.1, rawOdds)) * 10) / 10;
+				const losingPool = Math.max(0, nextTotalPool - nextPool);
+				const rawOdds =
+					nextPool > 0 ? 1 + (losingPool * 0.92) / nextPool : car.standardOdds;
+				const clampedOdds = Math.round(Math.min(15, Math.max(1.01, rawOdds)) * 100) / 100;
 				return {
 					...car,
 					pool: nextPool,
@@ -569,7 +626,6 @@
 
 		try {
 			const res = await placeCarRaceBet(roundId, betSplit, roomId);
-			betMutationSeq += 1;
 			walletBalance = res.walletBalance;
 			myBets = res.myBets;
 			if (res.state) {
@@ -585,7 +641,6 @@
 			notifyHaptic(NotificationType.Success);
 			onToast(`Bet placed: ${formatRaceDiamonds(res.totalBet)} diamonds`);
 		} catch (err: unknown) {
-			betMutationSeq += 1;
 			walletBalance = prevWallet;
 			myBets = prevMyBets;
 			if (raceState?.roundId === roundId) {
@@ -598,7 +653,7 @@
 		}
 	}
 
-	// Main lifecycle when Vibe Race sheet opens/closes
+	// Main lifecycle when Vibe Race sheet opens/closes (Live WebSocket, zero RTDB polling)
 	$effect(() => {
 		if (!open) {
 			activeSubSheet = null;
@@ -606,49 +661,42 @@
 			isBetConfirmOpen = false;
 			selectedCarIds = [];
 			activeLightIndex = -1;
-			pendingBoundaryTick = false;
+			visualResultRoundId = '';
+			fallbackSyncKey = '';
 			stopResultAudio();
 			return;
 		}
 
 		let cancelled = false;
-		const unsubs: Unsubscribe[] = [];
-
 		preloadGameAssets();
 		void loadInitialRace();
 
-		unsubs.push(
-			onValue(
-				rtdbRef(rtdb, '.info/serverTimeOffset'),
-				(snap) => {
-					const val = snap.val();
-					if (!hasGoServerOffset && typeof val === 'number' && Number.isFinite(val)) {
-						serverOffsetMs = val;
-					}
-				},
-				() => {}
-			)
-		);
-
-		unsubs.push(
-			onValue(
-				rtdbRef(rtdb, RACE_RTDB_CURRENT_PATH),
-				(snap) => {
-					if (cancelled || !snap.exists()) return;
-					const parsed = parseCarRacePublicState(snap.val());
-					if (parsed) {
-						applyIncomingState(parsed);
-					}
-				},
-				() => {}
-			)
-		);
-
-		// Poll ticks ONLY during betting (for live bot bets). During racing/result, exact boundaries fire instantly!
-		const tickTimer = setInterval(() => {
-			if (cancelled || !raceState || raceState.phase !== 'betting') return;
-			fireTickNow(false);
-		}, BETTING_TICK_INTERVAL_MS);
+		const disconnectWS = connectCarRaceWS({
+			onState: (state, estimatedOffsetMs, wsMyBets) => {
+				if (cancelled) return;
+				if (wsMyBets && !isPlacingBet) {
+					myBets = wsMyBets;
+				}
+				applyIncomingState(state, estimatedOffsetMs);
+			},
+			onPayout: (ev) => {
+				if (cancelled) return;
+				if (ev.roundId) {
+					serverWinByRound = { ...serverWinByRound, [ev.roundId]: ev.winAmount };
+				}
+				walletBalance = ev.walletBalance;
+				if (typeof window !== 'undefined') {
+					window.dispatchEvent(
+						new CustomEvent('vibelive:wallet-updated', {
+							detail: { walletBalance: ev.walletBalance }
+						})
+					);
+				}
+				if (ev.winAmount > 0) {
+					notifyHaptic(NotificationType.Success);
+				}
+			}
+		});
 
 		const clockTimer = setInterval(() => {
 			if (cancelled) return;
@@ -660,34 +708,35 @@
 			if (cur.phase === 'betting') {
 				const nextSec = Math.max(0, Math.ceil((cur.bettingEndMs - now) / 1000));
 				if (nextSec !== bettingRemSec) bettingRemSec = nextSec;
-				if (cur.bettingEndMs > 0 && now >= cur.bettingEndMs) {
-					triggerBoundaryOnce(`${cur.roundId}_bet_end`);
+				if (cur.bettingEndMs > 0 && now >= cur.bettingEndMs + 2500) {
+					fallbackResyncOnce(`${cur.roundId}_bet_end`);
 				}
 			} else if (cur.phase === 'racing') {
-				// Zero reactive state updates while cars are racing; only fire finish boundary once
-				if (cur.raceEndAtMs && now >= cur.raceEndAtMs) {
-					triggerBoundaryOnce(`${cur.roundId}_race_end`);
-				}
-			} else if (cur.phase === 'result') {
-				if (cur.resultEndAtMs) {
-					const nextSec = Math.max(0, Math.ceil((cur.resultEndAtMs - now) / 1000));
+				if (visualResultRoundId === cur.roundId && cur.raceEndAtMs) {
+					const estResultEnd = cur.resultEndAtMs ?? cur.raceEndAtMs + 6000;
+					const nextSec = Math.max(0, Math.ceil((estResultEnd - now) / 1000));
 					if (nextSec !== resultRemSec) resultRemSec = nextSec;
-					if (now >= cur.resultEndAtMs) {
-						triggerBoundaryOnce(`${cur.roundId}_result_end`);
-					}
+				}
+				if (cur.raceEndAtMs && now >= cur.raceEndAtMs + 2500) {
+					fallbackResyncOnce(`${cur.roundId}_race_end`);
+				}
+			} else if (cur.phase === 'result' && cur.resultEndAtMs) {
+				const nextSec = Math.max(0, Math.ceil((cur.resultEndAtMs - now) / 1000));
+				if (nextSec !== resultRemSec) resultRemSec = nextSec;
+				if (now >= cur.resultEndAtMs + 2500) {
+					fallbackResyncOnce(`${cur.roundId}_result_end`);
 				}
 			}
 		}, 150);
 
 		return () => {
 			cancelled = true;
-			clearInterval(tickTimer);
+			disconnectWS();
 			clearInterval(clockTimer);
-			for (const unsub of unsubs) unsub();
 		};
 	});
 
-	// PURE CSS GPU ENGINE (ZeepLive-style 3 linear segments, upgraded to GPU translate3d — ZERO GSAP!)
+	// PURE CSS GPU ENGINE (Instant Winner Podium the exact millisecond #1 car crosses finish line)
 	$effect(() => {
 		const roundId = activeRacingRoundId;
 		if (!roundId) {
@@ -721,6 +770,10 @@
 		const schedule = (fn: () => void, ms: number) => {
 			timeouts.push(setTimeout(fn, Math.max(0, Math.round(ms))));
 		};
+		const clearAllTimeouts = () => {
+			for (const t of timeouts) clearTimeout(t);
+			timeouts.length = 0;
+		};
 
 		const snapCar = (el: HTMLDivElement | null, xPx: number) => {
 			if (!el) return;
@@ -745,15 +798,25 @@
 			}
 		};
 
+		let finished = false;
+		const finishRaceNow = () => {
+			if (finished) return;
+			finished = true;
+			clearAllTimeouts();
+			freezeAllCarsAtCurrentPosition();
+			resultRemSec = 6;
+			visualResultRoundId = roundId;
+			playResultSoundOnce(roundId);
+		};
+
 		const initNow = Date.now() + serverOffsetMs;
 		const isLiveLaunch = sawBettingForRoundId === roundId;
 		const serverRemToLaunch = serverStartAtMs - initNow;
 
-		// CASE A: Live launch (or joined during traffic lights) -> Always start flush at 0px checkered line!
 		if (isLiveLaunch || serverRemToLaunch > 0) {
 			for (const el of els) snapCar(el, 0);
 
-			let lightsMs = Math.min(1800, Math.max(1200, serverRemToLaunch));
+			let lightsMs = Math.min(2600, Math.max(1200, serverRemToLaunch));
 			let visualWinMs = rawWinDurationMs;
 
 			if (serverRemToLaunch < 1200) {
@@ -773,10 +836,9 @@
 				activeLightIndex = 2; // Green
 			}, stepLightMs * 2);
 
-			// Launch all 3 cars smoothly from 0px on pure GPU CSS linear transitions
 			schedule(() => {
 				activeLightIndex = -1;
-				void trackEl.offsetWidth; // Commit 0px before starting GPU transition
+				void trackEl.offsetWidth;
 
 				cars.forEach((car, idx) => {
 					const el = els[idx];
@@ -788,18 +850,17 @@
 					const finMs = Math.max(s2Ms + 60, tr.finishMs * timeScale);
 
 					moveCarLinear(el, x1, s1Ms);
-					schedule(() => moveCarLinear(el, x2, s2Ms - s1Ms), s1Ms);
-					schedule(() => moveCarLinear(el, x3, finMs - s2Ms), s2Ms);
+					if (s1Ms < visualWinMs) {
+						schedule(() => moveCarLinear(el, x2, s2Ms - s1Ms), s1Ms);
+					}
+					if (s2Ms < visualWinMs) {
+						schedule(() => moveCarLinear(el, x3, finMs - s2Ms), s2Ms);
+					}
 				});
 
-				// Freeze all cars cleanly at winner cross + trigger immediate result
-				schedule(() => {
-					freezeAllCarsAtCurrentPosition();
-					triggerBoundaryOnce(`${roundId}_winner_cross`);
-				}, visualWinMs);
+				schedule(finishRaceNow, visualWinMs);
 			}, lightsMs);
 		} else {
-			// CASE B: Late join mid-race -> Place at exact current pixel & glide remaining segments smoothly
 			activeLightIndex = -1;
 			const elapsedMs = Math.max(0, Math.min(initNow - serverStartAtMs, rawWinDurationMs));
 			const remWinMs = Math.max(0, rawWinDurationMs - elapsedMs);
@@ -840,28 +901,31 @@
 					if (elapsedMs < s1) {
 						const rem1 = s1 - elapsedMs;
 						moveCarLinear(el, x1, rem1);
-						schedule(() => moveCarLinear(el, x2, s2 - s1), rem1);
-						schedule(() => moveCarLinear(el, x3, fin - s2), s2 - elapsedMs);
+						if (rem1 < remWinMs) {
+							schedule(() => moveCarLinear(el, x2, s2 - s1), rem1);
+						}
+						if (s2 - elapsedMs < remWinMs) {
+							schedule(() => moveCarLinear(el, x3, fin - s2), s2 - elapsedMs);
+						}
 					} else if (elapsedMs < s2) {
 						const rem2 = s2 - elapsedMs;
 						moveCarLinear(el, x2, rem2);
-						schedule(() => moveCarLinear(el, x3, fin - s2), rem2);
+						if (rem2 < remWinMs) {
+							schedule(() => moveCarLinear(el, x3, fin - s2), rem2);
+						}
 					} else if (elapsedMs < fin) {
 						moveCarLinear(el, x3, fin - elapsedMs);
 					}
 				});
 
-				schedule(() => {
-					freezeAllCarsAtCurrentPosition();
-					triggerBoundaryOnce(`${roundId}_winner_cross`);
-				}, remWinMs);
+				schedule(finishRaceNow, remWinMs);
 			} else {
-				triggerBoundaryOnce(`${roundId}_winner_cross`);
+				finishRaceNow();
 			}
 		}
 
 		return () => {
-			for (const t of timeouts) clearTimeout(t);
+			clearAllTimeouts();
 			activeLightIndex = -1;
 		};
 	});
@@ -885,8 +949,20 @@
 		onpointerdown={unlockAudioOnce}
 	>
 		<div
-			class="vibe-sheet-up pointer-events-auto relative w-full max-w-[480px] overflow-visible rounded-t-[26px] border-t-2 border-amber-300/60 bg-gradient-to-b from-[#331066] via-[#1c0c42] to-[#12082b] px-3 pt-10 pb-[max(0.9rem,env(safe-area-inset-bottom))] text-white shadow-[0_-18px_50px_rgba(0,0,0,0.8)]"
+			class="vibe-sheet-up pointer-events-auto relative w-full max-w-[480px] overflow-visible rounded-t-[26px] border-t-2 border-amber-300/60 bg-gradient-to-b from-[#331066] via-[#1c0c42] to-[#12082b] px-3 pt-9 pb-[max(0.9rem,env(safe-area-inset-bottom))] text-white shadow-[0_-18px_50px_rgba(0,0,0,0.8)]"
 		>
+			<!-- Floating Above Sheet (Left): Daily Bet Leaderboard Trophy Button -->
+			<div class="absolute -top-11 left-3 z-20 flex items-center gap-1.5">
+				<button
+					type="button"
+					onclick={openLeaderboardSheet}
+					aria-label="Daily Bet Ranking"
+					class="flex h-9 w-9 items-center justify-center rounded-full border-2 border-amber-200/85 bg-gradient-to-b from-amber-300 to-amber-500 text-[#2b0b18] shadow-[0_6px_14px_rgba(0,0,0,0.55)] transition active:scale-90"
+				>
+					<Trophy class="h-4 w-4" strokeWidth={2.6} />
+				</button>
+			</div>
+
 			<!-- Centered 3D VibeRace Logo Overlapping Top Edge -->
 			<div class="pointer-events-none absolute -top-7 left-1/2 z-20 -translate-x-1/2">
 				<img
@@ -897,13 +973,13 @@
 				/>
 			</div>
 
-			<!-- Top Right: Previous Results & Rules Circular Buttons -->
-			<div class="absolute top-2 right-3 z-20 flex items-center gap-1.5">
+			<!-- Floating Above Sheet (Right): History & Rules Circular Buttons -->
+			<div class="absolute -top-11 right-3 z-20 flex items-center gap-2">
 				<button
 					type="button"
 					onclick={openHistorySheet}
 					aria-label="Previous Results"
-					class="flex h-8 w-8 items-center justify-center rounded-full border border-amber-200/75 bg-gradient-to-b from-amber-300 to-amber-500 text-[#2b0b18] shadow-md transition active:scale-90"
+					class="flex h-9 w-9 items-center justify-center rounded-full border-2 border-amber-200/85 bg-gradient-to-b from-amber-300 to-amber-500 text-[#2b0b18] shadow-[0_6px_14px_rgba(0,0,0,0.55)] transition active:scale-90"
 				>
 					<Clock class="h-4 w-4" strokeWidth={2.6} />
 				</button>
@@ -912,7 +988,7 @@
 					type="button"
 					onclick={openRulesSheet}
 					aria-label="Game Rules"
-					class="flex h-8 w-8 items-center justify-center rounded-full border border-amber-200/75 bg-gradient-to-b from-amber-300 to-amber-500 text-[#2b0b18] shadow-md transition active:scale-90"
+					class="flex h-9 w-9 items-center justify-center rounded-full border-2 border-amber-200/85 bg-gradient-to-b from-amber-300 to-amber-500 text-[#2b0b18] shadow-[0_6px_14px_rgba(0,0,0,0.55)] transition active:scale-90"
 				>
 					<HelpCircle class="h-4 w-4" strokeWidth={2.6} />
 				</button>
@@ -1179,7 +1255,7 @@
 						{/each}
 					</div>
 
-					{#if raceState.phase === 'racing' && raceState.segments}
+					{#if raceState.phase === 'racing' && raceState.segments && !isShowingResult}
 						<!-- TOP RACING BANNER STRIP + CSS RED -> YELLOW -> GREEN TRAFFIC SIGNAL -->
 						<div class="overflow-hidden rounded-xl border border-white/20 bg-[#0e0c1d] shadow-2xl">
 							<div class="relative h-[58px] w-full overflow-hidden">
@@ -1399,7 +1475,7 @@
 		</div>
 	{/if}
 
-	<!-- SUB-SHEET: Only closes this sub-sheet on outside tap, < arrow, or Back button (NO blur) -->
+	<!-- SUB-SHEET: Speed Rank / Rules / History & My History / Daily Bet Ranking -->
 	{#if activeSubSheet !== null}
 		<button
 			type="button"
@@ -1414,8 +1490,9 @@
 			aria-modal="true"
 		>
 			<div
-				class="vibe-sheet-up pointer-events-auto flex max-h-[68dvh] w-full max-w-[480px] flex-col rounded-t-[26px] border-t border-white/15 bg-[#14102c] text-white shadow-2xl"
+				class="vibe-sheet-up pointer-events-auto flex max-h-[72dvh] w-full max-w-[480px] flex-col rounded-t-[26px] border-t border-white/15 bg-[#14102c] text-white shadow-2xl"
 			>
+				<!-- Sub-sheet Header -->
 				<div class="flex shrink-0 items-center justify-between border-b border-white/10 px-3 py-3">
 					<button
 						type="button"
@@ -1426,22 +1503,55 @@
 						<ChevronLeft class="h-5 w-5" />
 					</button>
 
-					<h3 class="text-sm font-black tracking-wide text-white">
-						{#if activeSubSheet === 'speed'}
-							Speed Rank
-						{:else if activeSubSheet === 'rules'}
-							Rules
-						{:else if activeHistoryRound}
-							{activeHistoryRound.winnerCarName}
-						{:else}
-							Previous Results
-						{/if}
-					</h3>
+					{#if activeSubSheet === 'history' && !activeHistoryRound}
+						<!-- In-Sheet History / My History Tabs -->
+						<div class="flex items-center gap-6">
+							<button
+								type="button"
+								onclick={() => switchHistoryTab('all')}
+								class="relative pb-1 text-sm font-black transition {historyTab === 'all'
+									? 'text-[#ff2e93]'
+									: 'text-white/60'}"
+							>
+								History
+								{#if historyTab === 'all'}
+									<span class="absolute inset-x-2 -bottom-0.5 h-[3px] rounded-full bg-[#ff2e93]"></span>
+								{/if}
+							</button>
+
+							<button
+								type="button"
+								onclick={() => switchHistoryTab('mine')}
+								class="relative pb-1 text-sm font-black transition {historyTab === 'mine'
+									? 'text-[#ff2e93]'
+									: 'text-white/60'}"
+							>
+								My History
+								{#if historyTab === 'mine'}
+									<span class="absolute inset-x-2 -bottom-0.5 h-[3px] rounded-full bg-[#ff2e93]"></span>
+								{/if}
+							</button>
+						</div>
+					{:else}
+						<h3 class="text-sm font-black tracking-wide text-white">
+							{#if activeSubSheet === 'speed'}
+								Speed Rank
+							{:else if activeSubSheet === 'rules'}
+								Rules
+							{:else if activeSubSheet === 'leaderboard'}
+								Daily Bet Rank
+							{:else if activeHistoryRound}
+								{activeHistoryRound.winnerCarName}
+							{:else}
+								History
+							{/if}
+						</h3>
+					{/if}
 
 					<span class="h-8 w-8"></span>
 				</div>
 
-				<div class="flex-1 overflow-y-auto px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+				<div class="flex-1 overflow-y-auto px-3.5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
 					{#if activeSubSheet === 'speed'}
 						<div class="relative mb-3 flex h-14 w-full items-center justify-center overflow-hidden rounded-xl border border-white/15">
 							<img
@@ -1502,16 +1612,122 @@
 								</p>
 							</div>
 						</div>
-					{:else}
-						{#if historyLoading}
-							<div class="flex h-40 items-center justify-center">
+					{:else if activeSubSheet === 'leaderboard'}
+						<!-- DAILY TOTAL DIAMONDS BET LEADERBOARD (MongoDB daily_game_wagers) -->
+						<div class="mb-3 flex items-center justify-between rounded-xl border border-amber-300/25 bg-[#1c1740] px-3 py-2">
+							<div class="flex items-center gap-2">
+								<Trophy class="h-4 w-4 text-[#ffd34d]" />
+								<span class="text-xs font-extrabold text-white/90">Today's Total Bet Volume</span>
+							</div>
+							{#if dailyRankDateKey}
+								<span class="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/75 tabular-nums">
+									{dailyRankDateKey}
+								</span>
+							{/if}
+						</div>
+
+						{#if dailyRankMe}
+							<div class="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-pink-400/40 bg-gradient-to-r from-[#ff2e93]/18 to-[#a855f7]/18 px-3 py-2.5">
+								<div class="flex min-w-0 items-center gap-2.5">
+									<span class="w-6 text-center text-xs font-black text-[#ffd34d] tabular-nums">
+										#{dailyRankMe.rank}
+									</span>
+									<div class="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-amber-300/60 bg-[#251f52]">
+										{#if dailyRankMe.avatarUrl}
+											<img src={dailyRankMe.avatarUrl} alt="" draggable="false" class="h-full w-full object-cover" />
+										{:else}
+											<div class="flex h-full w-full items-center justify-center">
+												<UserRound class="h-4 w-4 text-white/65" />
+											</div>
+										{/if}
+									</div>
+									<div class="min-w-0">
+										<div class="flex items-center gap-1.5">
+											<p class="truncate text-xs font-extrabold text-white">{dailyRankMe.username}</p>
+											<span class="shrink-0 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-1.5 py-[1px] text-[9px] font-black text-[#2a0a18]">
+												Lv.{dailyRankMe.richLevel}
+											</span>
+										</div>
+										{#if dailyRankMe.userId}
+											<p class="text-[10px] font-semibold text-white/55 tabular-nums">ID {dailyRankMe.userId}</p>
+										{/if}
+									</div>
+								</div>
+								<div class="shrink-0 text-right">
+									<p class="text-[9px] font-bold text-white/60 uppercase">My Today</p>
+									<p class="inline-flex items-center gap-1 text-xs font-black text-[#ffd34d] tabular-nums">
+										<Gem class="h-3 w-3 text-[#ffd34d]" />
+										<span>{formatRaceDiamonds(dailyRankMe.totalWagered)}</span>
+									</p>
+								</div>
+							</div>
+						{/if}
+
+						{#if dailyRankLoading}
+							<div class="flex h-44 items-center justify-center">
 								<Loader2 class="h-6 w-6 animate-spin text-[#ffd34d]" />
 							</div>
-						{:else if historyError}
-							<p class="py-10 text-center text-xs font-semibold text-rose-300">{historyError}</p>
-						{:else if historyRounds.length === 0}
-							<p class="py-10 text-center text-xs text-white/60">No completed races yet.</p>
-						{:else if activeHistoryRound}
+						{:else if dailyRankError}
+							<p class="py-10 text-center text-xs font-semibold text-rose-300">{dailyRankError}</p>
+						{:else if dailyRankEntries.length === 0}
+							<p class="py-10 text-center text-xs text-white/60">No bets placed yet today.</p>
+						{:else}
+							<div class="space-y-1.5">
+								{#each dailyRankEntries as row (row.uid)}
+									<div
+										class="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#1c1740]/85 px-2.5 py-2"
+									>
+										<div class="flex min-w-0 items-center gap-2.5">
+											<span
+												class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-black tabular-nums {row.rank === 1
+													? 'bg-amber-400 text-[#2b0b18]'
+													: row.rank === 2
+														? 'bg-zinc-200 text-zinc-900'
+														: row.rank === 3
+															? 'bg-amber-700 text-white'
+															: 'bg-white/10 text-white/75'}"
+											>
+												{row.rank}
+											</span>
+
+											<div class="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-white/20 bg-[#251f52]">
+												{#if row.avatarUrl}
+													<img src={row.avatarUrl} alt="" draggable="false" class="h-full w-full object-cover" />
+												{:else}
+													<div class="flex h-full w-full items-center justify-center">
+														<UserRound class="h-4 w-4 text-white/65" />
+													</div>
+												{/if}
+											</div>
+
+											<div class="min-w-0">
+												<div class="flex items-center gap-1.5">
+													<p class="truncate text-xs font-extrabold text-white">{row.username}</p>
+													<span class="shrink-0 rounded-full bg-gradient-to-r from-[#ff2e93] to-[#a855f7] px-1.5 py-[1px] text-[9px] font-black text-white">
+														Lv.{row.richLevel}
+													</span>
+												</div>
+												{#if row.userId}
+													<p class="mt-0.5 text-[10px] font-semibold text-white/55 tabular-nums">
+														ID {row.userId}
+													</p>
+												{/if}
+											</div>
+										</div>
+
+										<div class="shrink-0 text-right">
+											<p class="inline-flex items-center gap-1 text-xs font-black text-[#ffd34d] tabular-nums">
+												<Gem class="h-3.5 w-3.5 text-[#ffd34d]" />
+												<span>{formatRaceDiamonds(row.totalWagered)}</span>
+											</p>
+										</div>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					{:else}
+						<!-- HISTORY & MY HISTORY SUB-SHEET -->
+						{#if activeHistoryRound}
 							{@const winCar = RACE_CAR_MAP[activeHistoryRound.winnerCarId]}
 							<div class="mb-3 flex items-center justify-between rounded-2xl border border-pink-400/25 bg-[#1c1740] p-2.5">
 								<div class="flex min-w-0 items-center gap-2.5">
@@ -1530,10 +1746,10 @@
 										</p>
 										<p class="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-white/75 tabular-nums">
 											<Users class="h-3 w-3" />
-											<span>{activeHistoryRound.participantsCount}</span>
+											<span>{activeHistoryRound.winnersCount} Winners</span>
 											<span class="mx-1 opacity-40">•</span>
 											<Gem class="h-3 w-3 text-[#ffd34d]" />
-											<span>{formatRaceDiamonds(activeHistoryRound.totalPool)}</span>
+											<span>{formatRaceDiamonds(activeHistoryRound.totalPrizes)}</span>
 										</p>
 									</div>
 								</div>
@@ -1578,34 +1794,128 @@
 									</div>
 								{/each}
 							</div>
+						{:else if historyTab === 'all'}
+							<!-- TAB 1: HISTORY TABLE (Time | Result | Winners | Prizes 💎 >) -->
+							<div class="overflow-hidden rounded-2xl border border-white/12 bg-[#1c1740]/70">
+								<div class="grid grid-cols-[1.15fr_0.95fr_0.8fr_1.15fr] items-center border-b border-white/10 bg-white/[0.05] px-2.5 py-2.5 text-center text-[11px] font-extrabold text-[#ff5ea8]">
+									<span>Time</span>
+									<span>Result</span>
+									<span>Winners</span>
+									<span class="inline-flex items-center justify-center gap-1">
+										<span>Prizes</span>
+										<Gem class="h-3 w-3 text-[#ffd34d]" />
+									</span>
+								</div>
+
+								{#if historyLoading}
+									<div class="flex h-40 items-center justify-center">
+										<Loader2 class="h-6 w-6 animate-spin text-[#ffd34d]" />
+									</div>
+								{:else if historyError}
+									<p class="py-10 text-center text-xs font-semibold text-rose-300">{historyError}</p>
+								{:else if historyRounds.length === 0}
+									<p class="py-10 text-center text-xs text-white/60">No completed races yet.</p>
+								{:else}
+									<div class="divide-y divide-white/[0.06]">
+										{#each historyRounds as hr, idx (hr.roundId)}
+											{@const winCar = RACE_CAR_MAP[hr.winnerCarId]}
+											<button
+												type="button"
+												onclick={() => {
+													tapHaptic(ImpactStyle.Light);
+													selectedHistoryRoundId = hr.roundId;
+												}}
+												class="grid w-full grid-cols-[1.15fr_0.95fr_0.8fr_1.15fr] items-center px-2.5 py-2 text-center text-[11px] transition active:bg-white/10 {idx % 2 === 1
+													? 'bg-white/[0.03]'
+													: ''}"
+											>
+												<span class="font-semibold text-white/80 tabular-nums">
+													{formatRaceHistoryTime(hr.settledAtMs)}
+												</span>
+												<span class="flex items-center justify-center">
+													<img
+														src={winCar.sideImageUrl}
+														alt={hr.winnerCarName}
+														draggable="false"
+														class="h-7 w-12 object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]"
+													/>
+												</span>
+												<span class="font-bold text-white/90 tabular-nums">
+													{hr.winnersCount}
+												</span>
+												<span class="inline-flex items-center justify-end gap-0.5 font-extrabold text-[#ffd34d] tabular-nums">
+													<span class="truncate">{formatRaceDiamonds(hr.totalPrizes)}</span>
+													<ChevronRight class="h-3.5 w-3.5 shrink-0 text-white/45" />
+												</span>
+											</button>
+										{/each}
+									</div>
+								{/if}
+							</div>
 						{:else}
-							<div class="grid grid-cols-3 gap-2">
-								{#each historyRounds as hr (hr.roundId)}
-									{@const winCar = RACE_CAR_MAP[hr.winnerCarId]}
-									<button
-										type="button"
-										onclick={() => {
-											tapHaptic(ImpactStyle.Light);
-											selectedHistoryRoundId = hr.roundId;
-										}}
-										class="flex flex-col items-center justify-between rounded-2xl border border-white/12 bg-[#1c1740] p-2.5 transition hover:border-pink-400/50 active:scale-95"
-									>
-										<div class="flex h-12 w-full items-center justify-center">
-											<img
-												src={winCar.sideImageUrl}
-												alt={hr.winnerCarName}
-												draggable="false"
-												class="max-h-full max-w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.55)]"
-											/>
-										</div>
-										<p class="mt-1.5 w-full truncate text-center text-[11px] font-extrabold text-white/95">
-											{hr.winnerCarName}
-										</p>
-										<span class="mt-0.5 rounded-full bg-white/8 px-2 py-0.5 text-[9.5px] font-black text-[#ffd34d] tabular-nums">
-											{formatRaceOdds(hr.winnerOdds)}x
-										</span>
-									</button>
-								{/each}
+							<!-- TAB 2: MY HISTORY TABLE (Time | Result | My Bet 💎 | My Prizes 💎) -->
+							<div class="overflow-hidden rounded-2xl border border-white/12 bg-[#1c1740]/70">
+								<div class="grid grid-cols-[1.15fr_0.9fr_1fr_1fr] items-center border-b border-white/10 bg-white/[0.05] px-2.5 py-2.5 text-center text-[11px] font-extrabold text-[#ff5ea8]">
+									<span>Time</span>
+									<span>Result</span>
+									<span class="inline-flex items-center justify-center gap-1">
+										<span>My Bet</span>
+										<Gem class="h-3 w-3 text-[#ffd34d]" />
+									</span>
+									<span class="inline-flex items-center justify-center gap-1">
+										<span>My Prizes</span>
+										<Gem class="h-3 w-3 text-[#ffd34d]" />
+									</span>
+								</div>
+
+								{#if myHistoryLoading}
+									<div class="flex h-40 items-center justify-center">
+										<Loader2 class="h-6 w-6 animate-spin text-[#ffd34d]" />
+									</div>
+								{:else if myHistoryError}
+									<p class="py-10 text-center text-xs font-semibold text-rose-300">{myHistoryError}</p>
+								{:else if myHistoryRows.length === 0}
+									<p class="py-10 text-center text-xs text-white/60">You haven't placed any bets yet.</p>
+								{:else}
+									<div class="divide-y divide-white/[0.06]">
+										{#each myHistoryRows as row, idx (row.roundId)}
+											{@const winCar = row.winnerCarId ? RACE_CAR_MAP[row.winnerCarId] : null}
+											<div
+												class="grid grid-cols-[1.15fr_0.9fr_1fr_1fr] items-center px-2.5 py-2 text-center text-[11px] {idx % 2 === 1
+													? 'bg-white/[0.03]'
+													: ''}"
+											>
+												<span class="font-semibold text-white/80 tabular-nums">
+													{formatRaceHistoryTime(row.timeMs)}
+												</span>
+												<span class="flex items-center justify-center">
+													{#if winCar}
+														<img
+															src={winCar.sideImageUrl}
+															alt={winCar.name}
+															draggable="false"
+															class="h-7 w-12 object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]"
+														/>
+													{:else}
+														<span class="rounded-full bg-white/10 px-2 py-0.5 text-[9px] font-bold text-amber-200">
+															Live
+														</span>
+													{/if}
+												</span>
+												<span class="font-bold text-white/90 tabular-nums">
+													{formatRaceDiamonds(row.myBet)}
+												</span>
+												<span
+													class="font-black tabular-nums {row.myPrize > 0
+														? 'text-[#ffd34d]'
+														: 'text-white/45'}"
+												>
+													{formatRaceDiamonds(row.myPrize)}
+												</span>
+											</div>
+										{/each}
+									</div>
+								{/if}
 							</div>
 						{/if}
 					{/if}

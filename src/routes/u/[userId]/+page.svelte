@@ -156,13 +156,11 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await apiFetch(`/users/profile/${encodeURIComponent(userIdParam)}`,
-				{
-					headers: {
-						Authorization: `Bearer ${idToken}`
-					}
+			const res = await apiFetch(`/users/profile/${encodeURIComponent(userIdParam)}`, {
+				headers: {
+					Authorization: `Bearer ${idToken}`
 				}
-			);
+			});
 
 			const data = await res.json().catch(() => ({}));
 			if (res.status === 403 && data?.code === 'ACCOUNT_SUSPENDED') {
@@ -262,14 +260,12 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/follow`,
-				{
-					method: nextFollow ? 'POST' : 'DELETE',
-					headers: {
-						Authorization: `Bearer ${idToken}`
-					}
+			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/follow`, {
+				method: nextFollow ? 'POST' : 'DELETE',
+				headers: {
+					Authorization: `Bearer ${idToken}`
 				}
-			);
+			});
 
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) {
@@ -322,14 +318,12 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/block`,
-				{
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${idToken}`
-					}
+			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/block`, {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${idToken}`
 				}
-			);
+			});
 
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) {
@@ -359,16 +353,14 @@
 
 		try {
 			const idToken = await currentUser.getIdToken();
-			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/report`,
-				{
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${idToken}`
-					},
-					body: JSON.stringify({ reason: 'spam' })
-				}
-			);
+			const res = await apiFetch(`/users/${encodeURIComponent(profile.uid)}/report`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${idToken}`
+				},
+				body: JSON.stringify({ reason: 'spam' })
+			});
 
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) {
@@ -846,14 +838,21 @@
 									/>
 								</div>
 
-								<!-- Contributor Section -> Star Fans Preview -->
+								<!-- Contributor Section -> Star Fans -->
 								<div class="space-y-2.5">
 									<h3 class="text-[15px] font-extrabold tracking-tight text-zinc-900 dark:text-white">
 										Contributor
 									</h3>
 
-									<div
-										class="inline-flex min-w-[168px] items-center gap-3 rounded-2xl bg-gradient-to-r from-[#ff2e93] via-[#ff4da6] to-[#ff6f91] px-4 py-3 text-left text-white shadow-[0_10px_24px_rgba(255,46,147,0.32)]"
+									<button
+										type="button"
+										onclick={() => {
+	if (!profile) return;
+	triggerHaptic(ImpactStyle.Light);
+	void goto(`/u/${encodeURIComponent(profile.userId)}/star-fans`);
+}}
+
+										class="inline-flex min-w-[168px] cursor-pointer items-center gap-3 rounded-2xl bg-gradient-to-r from-[#ff2e93] via-[#ff4da6] to-[#ff6f91] px-4 py-3 text-left text-white shadow-[0_10px_24px_rgba(255,46,147,0.32)] transition hover:brightness-105 active:scale-95"
 									>
 										<div
 											class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/20 backdrop-blur-sm"
@@ -868,12 +867,15 @@
 												FANS
 											</p>
 										</div>
-									</div>
+									</button>
 								</div>
 
-								<!-- Gift Received Section (Read-Only) -->
+								<!-- Gift Received Section -> /u/[userId]/gifts-wall -->
 								<div class="border-t border-pink-100 pt-4 dark:border-pink-300/10">
-									<GiftReceivedPreview gifts={profile.receivedGifts} readonly={true} />
+									<GiftReceivedPreview
+										gifts={profile.receivedGifts}
+										href={`/u/${encodeURIComponent(profile.userId)}/gifts-wall`}
+									/>
 								</div>
 							</div>
 						</section>

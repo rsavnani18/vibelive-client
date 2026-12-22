@@ -12,26 +12,34 @@
 
 	let {
 		gifts = [],
+		href = '/profile/my-profile/my-gifts-wall',
 		readonly = false
 	}: {
 		gifts?: ReceivedGiftItem[];
+		href?: string;
 		readonly?: boolean;
 	} = $props();
 
+	let canNavigate = $derived(!readonly && Boolean(href));
+
+	function formatCount(val: number): string {
+		return Math.max(0, Math.floor(Number(val) || 0)).toLocaleString('en-IN');
+	}
+
 	async function openGiftsWall() {
-		if (readonly) return;
+		if (!canNavigate) return;
 		try {
 			await Haptics.impact({ style: ImpactStyle.Light });
 		} catch {
 			// Browser fallback
 		}
-		await goto('/profile/my-profile/my-gifts-wall');
+		await goto(href);
 	}
 </script>
 
 <section class="space-y-3">
 	<!-- Section Header -->
-	{#if readonly}
+	{#if !canNavigate}
 		<div class="flex w-full items-center justify-between py-1">
 			<h3 class="text-[15px] font-extrabold tracking-tight text-zinc-900 dark:text-white">
 				Gift Received
@@ -59,11 +67,11 @@
 			{#each gifts.slice(0, 8) as gift (gift.id)}
 				<button
 					type="button"
-					disabled={readonly}
+					disabled={!canNavigate}
 					onclick={openGiftsWall}
-					class="flex flex-col items-center rounded-2xl border border-pink-100/80 bg-pink-50/40 px-2 py-2.5 transition {readonly
-						? 'cursor-default'
-						: 'cursor-pointer active:scale-95'} dark:border-pink-300/15 dark:bg-[#2d0818]/80"
+					class="flex flex-col items-center rounded-2xl border border-pink-100/80 bg-pink-50/40 px-2 py-2.5 transition {canNavigate
+						? 'cursor-pointer active:scale-95'
+						: 'cursor-default'} dark:border-pink-300/15 dark:bg-[#2d0818]/80"
 				>
 					<div class="flex h-12 w-12 items-center justify-center overflow-hidden rounded-xl">
 						{#if gift.imageUrl}
@@ -82,8 +90,8 @@
 					>
 						{gift.name}
 					</span>
-					<span class="mt-0.5 text-xs font-extrabold text-zinc-800 dark:text-white">
-						x{gift.count}
+					<span class="mt-0.5 text-xs font-extrabold text-zinc-800 tabular-nums dark:text-white">
+						x{formatCount(gift.count)}
 					</span>
 				</button>
 			{/each}

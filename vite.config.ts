@@ -27,6 +27,15 @@ export default defineConfig(({ mode }) => {
 			__DEBUG_API_BASE_URL__: JSON.stringify(
 				isDebug ? (process.env.PUBLIC_API_BASE_URL || env.PUBLIC_API_BASE_URL || '').trim() : ''
 			),
+			__DEBUG_GAMES_API_BASE_URL__: JSON.stringify(
+				isDebug
+					? (
+							process.env.PUBLIC_GAMES_API_BASE_URL ||
+							env.PUBLIC_GAMES_API_BASE_URL ||
+							''
+						).trim()
+					: ''
+			),
 			__DEBUG_IMAGEKIT_PUBLIC_KEY__: JSON.stringify(
 				isDebug
 					? (process.env.PUBLIC_IMAGEKIT_PUBLIC_KEY || env.PUBLIC_IMAGEKIT_PUBLIC_KEY || '').trim()
