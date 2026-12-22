@@ -28,14 +28,14 @@ jobs:
       - name: Install Dependencies & Build Web Bundle
         env:
           PUBLIC_APP_MODE: production
-          PUBLIC_FIREBASE_API_KEY: AIzaSyBUEwGzDB9MYTjfyRKkDTJplrK5w5Qd9kg
-          PUBLIC_FIREBASE_AUTH_DOMAIN: vibelive-8bd0e.firebaseapp.com
-          PUBLIC_FIREBASE_DATABASE_URL: https://vibelive-8bd0e-default-rtdb.asia-southeast1.firebasedatabase.app
-          PUBLIC_FIREBASE_PROJECT_ID: vibelive-8bd0e
-          PUBLIC_FIREBASE_STORAGE_BUCKET: vibelive-8bd0e.firebasestorage.app
-          PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '171974816811'
-          PUBLIC_FIREBASE_APP_ID: 1:171974816811:web:161025e4f82c35d050a66e
-          PUBLIC_FIREBASE_VAPID_KEY: BGPj9ZlMpRq0b_XLUjtdgC_PdeM_9ht1mLpJSrRAQGuGNH6-1gyaeFFAXzfXnPOihNPRvMaPuI_fKVgO6sqTvhw
+          PUBLIC_FIREBASE_API_KEY: AIzaSyBfI9L7mOIgnc88Vitvve6FEKCKqKhEgzY
+          PUBLIC_FIREBASE_AUTH_DOMAIN: vibelive-a56bd.firebaseapp.com
+          PUBLIC_FIREBASE_DATABASE_URL: https://vibelive-a56bd-default-rtdb.asia-southeast1.firebasedatabase.app
+          PUBLIC_FIREBASE_PROJECT_ID: vibelive-a56bd
+          PUBLIC_FIREBASE_STORAGE_BUCKET: vibelive-a56bd.firebasestorage.app
+          PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '49012963312'
+          PUBLIC_FIREBASE_APP_ID: 1:49012963312:web:825856033041a47bef8f35
+          PUBLIC_FIREBASE_VAPID_KEY: BPQ0vgedKPENW9q8bnQcMTuSJEKSDdOUcAW6T2t6X75VnizelnVU2zjO29-LGsMscfYupLPESaSFUU-AcndlBdw
         run: |
           pnpm install --no-frozen-lockfile
           pnpm check

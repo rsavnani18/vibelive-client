@@ -1,45 +1,26 @@
 {
   "project_info": {
-    "project_number": "171974816811",
-    "firebase_url": "https://vibelive-8bd0e-default-rtdb.asia-southeast1.firebasedatabase.app",
-    "project_id": "vibelive-8bd0e",
-    "storage_bucket": "vibelive-8bd0e.firebasestorage.app"
+    "project_number": "49012963312",
+    "project_id": "vibelive-a56bd",
+    "storage_bucket": "vibelive-a56bd.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:171974816811:android:2c157442aa48610050a66e",
+        "mobilesdk_app_id": "1:49012963312:android:4e4aa6bb7e4643ceef8f35",
         "android_client_info": {
           "package_name": "com.vibelive.app"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "171974816811-d6cuu9vbi9ond24g20790907abnmlfia.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.vibelive.app",
-            "certificate_hash": "239b6c6cc8b6a2bcfb2b864a5ccf521d85de0319"
-          }
-        },
-        {
-          "client_id": "171974816811-0jqn15kvvmbuo2bfveu4u4hv69qsqjra.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyB4dpcC5az_7XihrSe_aoLvOh0dpmWg9pY"
+          "current_key": "AIzaSyBq64hC8q8WeKCwE4geMWPDS5yQrOWu0s4"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "171974816811-0jqn15kvvmbuo2bfveu4u4hv69qsqjra.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     }

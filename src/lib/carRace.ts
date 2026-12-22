@@ -21,16 +21,15 @@ export interface RaceRoadSpec {
 	id: RaceRoadId;
 	name: string;
 	shortName: string;
-	textureUrl: string; // roads-game/ (clean seamless 480x360 3-lane vector texture, no text)
-	bannerUrl: string; // roads-show/ (preview banner with readable road name)
+	textureUrl: string;
 	accentColor: string;
 }
 
 export interface RaceCarSpec {
 	id: RaceCarId;
 	name: string;
-	sideImageUrl: string; // cars-side-view/
-	topImageUrl: string; // cars-top-view/
+	sideImageUrl: string;
+	topImageUrl: string;
 	speeds: Record<RaceRoadId, number>;
 }
 
@@ -114,12 +113,14 @@ export interface CarRaceStateApiResponse {
 	walletBalance: number;
 	myBets: Record<string, number>;
 	serverTimeMs: number;
+	estimatedOffsetMs: number;
 }
 
 export interface CarRaceTickApiResponse {
 	state: CarRacePublicState;
 	walletBalance: number;
 	serverTimeMs: number;
+	estimatedOffsetMs: number;
 }
 
 export interface CarRaceBetApiResponse {
@@ -128,68 +129,78 @@ export interface CarRaceBetApiResponse {
 	totalBet: number;
 	walletBalance: number;
 	myBets: Record<string, number>;
+	state?: CarRacePublicState;
 	serverTimeMs: number;
+	estimatedOffsetMs: number;
 }
 
 const ASSET_BASE = '/car-race/car-race-assets-pack';
 
 export const RACE_RTDB_CURRENT_PATH = 'games/car_race/current';
 export const RACE_RTDB_HISTORY_PATH = 'games/car_race/history';
-export const RACE_BET_PERCENTS: readonly number[] = [5, 10, 20, 35, 50, 75, 100];
+export const RACE_RESULT_SOUND_URL = '/car-race/mixkit-retro-game-notification-212.wav';
 
-// Zero-server-cost local road specs & seamless 2D vector track textures
+export const RACE_MIN_BET = 100;
+export const RACE_MAX_BET = 50_000_000; // 5 Crore diamonds max
+
+// Clean progressive bet steps from 100 diamonds up to 5 Crore
+export const RACE_BET_STEPS: readonly number[] = [
+	100, 200, 500, 1_000, 2_000, 5_000,
+	10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
+	1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000
+];
+
+export const RACE_UI_ASSETS = {
+	logoUrl: `${ASSET_BASE}/ui/viberace-logo.webp`,
+	topBannerUrl: `${ASSET_BASE}/ui/race-top-banner.webp`,
+	winnerPodiumUrl: `${ASSET_BASE}/ui/winner-podium.webp`
+} as const;
+
 export const RACE_ROADS: readonly RaceRoadSpec[] = [
 	{
 		id: 'expressway',
 		name: 'Expressway',
 		shortName: 'Expressway',
-		textureUrl: `${ASSET_BASE}/roads-game/expressway.png`,
-		bannerUrl: `${ASSET_BASE}/roads-show/expressway.png`,
+		textureUrl: `${ASSET_BASE}/roads-game/Expressway.webp`,
 		accentColor: '#94a3b8'
 	},
 	{
 		id: 'highway',
 		name: 'Highway',
 		shortName: 'Highway',
-		textureUrl: `${ASSET_BASE}/roads-game/highway.png`,
-		bannerUrl: `${ASSET_BASE}/roads-show/highway.png`,
+		textureUrl: `${ASSET_BASE}/roads-game/Highway.webp`,
 		accentColor: '#facc15'
 	},
 	{
 		id: 'dirt',
 		name: 'Dirt Road',
 		shortName: 'Dirt',
-		textureUrl: `${ASSET_BASE}/roads-game/dirt-road.png`,
-		bannerUrl: `${ASSET_BASE}/roads-show/dirt-road.png`,
+		textureUrl: `${ASSET_BASE}/roads-game/Dirt.webp`,
 		accentColor: '#b45309'
 	},
 	{
 		id: 'bumpy',
 		name: 'Bumpy Road',
 		shortName: 'Bumpy',
-		textureUrl: `${ASSET_BASE}/roads-game/bumpy-road.png`,
-		bannerUrl: `${ASSET_BASE}/roads-show/bumpy-road.png`,
+		textureUrl: `${ASSET_BASE}/roads-game/Bumpy.webp`,
 		accentColor: '#a16207'
 	},
 	{
 		id: 'potholes',
 		name: 'Potholes Road',
 		shortName: 'Potholes',
-		textureUrl: `${ASSET_BASE}/roads-game/potholes-road.png`,
-		bannerUrl: `${ASSET_BASE}/roads-show/potholes-road.png`,
+		textureUrl: `${ASSET_BASE}/roads-game/Potholes.webp`,
 		accentColor: '#64748b'
 	},
 	{
 		id: 'desert',
 		name: 'Desert',
 		shortName: 'Desert',
-		textureUrl: `${ASSET_BASE}/roads-game/desert.png`,
-		bannerUrl: `${ASSET_BASE}/roads-show/desert.png`,
+		textureUrl: `${ASSET_BASE}/roads-game/Desert.webp`,
 		accentColor: '#eab308'
 	}
 ] as const;
 
-// Zero-server-cost local car catalog & speed rank matrix (matches backend internal/race/catalog.go)
 export const RACE_CARS: readonly RaceCarSpec[] = [
 	{
 		id: 'supercar',
@@ -359,28 +370,29 @@ export function formatRaceOdds(odds: number): string {
 	return num.toFixed(1);
 }
 
-// Percentage-based diamond bet slabs computed strictly from the user's live wallet balance.
 export function computeRaceBetSlabs(availableDiamonds: number): number[] {
-	const avail = Math.max(0, Math.floor(Number(availableDiamonds) || 0));
-	if (avail <= 0) return [];
+	const cap = Math.min(RACE_MAX_BET, Math.max(0, Math.floor(Number(availableDiamonds) || 0)));
+	if (cap < RACE_MIN_BET) return [];
 
-	const seen = new Set<number>();
-	const slabs: number[] = [];
-	for (const pct of RACE_BET_PERCENTS) {
-		const raw = Math.floor((avail * pct) / 100);
-		const amt = Math.min(avail, Math.max(1, raw));
-		if (!seen.has(amt)) {
-			seen.add(amt);
-			slabs.push(amt);
-		}
-	}
-	if (!seen.has(avail)) {
-		slabs.push(avail);
+	const slabs = RACE_BET_STEPS.filter((step) => step >= RACE_MIN_BET && step <= cap);
+	if (!slabs.includes(cap)) {
+		slabs.push(cap);
 	}
 	return slabs.sort((a, b) => a - b);
 }
 
-// Divides a single selected bet total evenly across all currently selected cars.
+export function computeDefaultBetAmount(availableDiamonds: number, savedAmount = 0): number {
+	const cap = Math.min(RACE_MAX_BET, Math.max(0, Math.floor(Number(availableDiamonds) || 0)));
+	if (cap < RACE_MIN_BET) return 0;
+
+	if (savedAmount >= RACE_MIN_BET) {
+		return Math.min(cap, Math.floor(savedAmount));
+	}
+	if (cap >= 10_000) return 1_000;
+	if (cap >= 1_000) return 500;
+	return RACE_MIN_BET;
+}
+
 export function splitTotalBetAcrossCars(
 	totalAmount: number,
 	selectedCarIds: readonly RaceCarId[]
@@ -399,48 +411,6 @@ export function splitTotalBetAcrossCars(
 		}
 	});
 	return result;
-}
-
-// Exact linear segment-by-segment deterministic physics interpolation matching backend timings.
-export function computeCarTrackProgress(
-	track: RaceCarTrackTiming | undefined,
-	segments: readonly RaceSegmentSpec[] | undefined,
-	elapsedMs: number
-): { pct: number; roadId: RaceRoadId; segmentIndex: number; finished: boolean } {
-	const fallbackRoad: RaceRoadId = segments?.[0]?.road ?? 'highway';
-	if (!track || !segments || segments.length < 3 || elapsedMs <= 0) {
-		return { pct: 0, roadId: fallbackRoad, segmentIndex: 0, finished: false };
-	}
-
-	const p0 = segments[0].pct;
-	const p1 = p0 + segments[1].pct;
-	const s1 = Math.max(1, track.s1Ms);
-	const s2 = Math.max(s1 + 1, track.s2Ms);
-	const fin = Math.max(s2 + 1, track.finishMs);
-
-	if (elapsedMs < s1) {
-		const ratio = elapsedMs / s1;
-		return { pct: ratio * p0, roadId: segments[0].road, segmentIndex: 0, finished: false };
-	}
-	if (elapsedMs < s2) {
-		const ratio = (elapsedMs - s1) / (s2 - s1);
-		return {
-			pct: p0 + ratio * segments[1].pct,
-			roadId: segments[1].road,
-			segmentIndex: 1,
-			finished: false
-		};
-	}
-	if (elapsedMs < fin) {
-		const ratio = (elapsedMs - s2) / (fin - s2);
-		return {
-			pct: p1 + ratio * (100 - p1),
-			roadId: segments[2].road,
-			segmentIndex: 2,
-			finished: false
-		};
-	}
-	return { pct: 100, roadId: segments[2].road, segmentIndex: 2, finished: true };
 }
 
 function asArray<T = unknown>(raw: unknown): T[] {
@@ -599,9 +569,11 @@ async function requireIdToken(): Promise<string> {
 
 export async function fetchCarRaceState(): Promise<CarRaceStateApiResponse> {
 	const idToken = await requireIdToken();
+	const t0 = Date.now();
 	const res = await apiFetch('/games/car-race/state', {
 		headers: { Authorization: `Bearer ${idToken}` }
 	});
+	const t1 = Date.now();
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) {
 		throw new Error(data.error || `Unable to load Vibe Race (HTTP ${res.status}).`);
@@ -610,21 +582,25 @@ export async function fetchCarRaceState(): Promise<CarRaceStateApiResponse> {
 	if (!parsedState) {
 		throw new Error('Invalid race state received.');
 	}
+	const serverTimeMs = Number(data.serverTimeMs ?? t1);
 	return {
 		state: parsedState,
 		walletBalance: Math.max(0, Number(data.walletBalance ?? 0)),
 		myBets: data.myBets && typeof data.myBets === 'object' ? (data.myBets as Record<string, number>) : {},
-		serverTimeMs: Number(data.serverTimeMs ?? Date.now())
+		serverTimeMs,
+		estimatedOffsetMs: serverTimeMs - Math.round((t0 + t1) / 2)
 	};
 }
 
 export async function tickCarRace(): Promise<CarRaceTickApiResponse> {
 	const idToken = await requireIdToken();
+	const t0 = Date.now();
 	const res = await apiFetch('/games/car-race/tick', {
 		method: 'POST',
 		retryOnFailover: false,
 		headers: { Authorization: `Bearer ${idToken}` }
 	});
+	const t1 = Date.now();
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) {
 		throw new Error(data.error || 'Race sync failed.');
@@ -633,10 +609,12 @@ export async function tickCarRace(): Promise<CarRaceTickApiResponse> {
 	if (!parsedState) {
 		throw new Error('Invalid race state received.');
 	}
+	const serverTimeMs = Number(data.serverTimeMs ?? t1);
 	return {
 		state: parsedState,
 		walletBalance: Math.max(0, Number(data.walletBalance ?? 0)),
-		serverTimeMs: Number(data.serverTimeMs ?? Date.now())
+		serverTimeMs,
+		estimatedOffsetMs: serverTimeMs - Math.round((t0 + t1) / 2)
 	};
 }
 
@@ -646,6 +624,7 @@ export async function placeCarRaceBet(
 	roomId = ''
 ): Promise<CarRaceBetApiResponse> {
 	const idToken = await requireIdToken();
+	const t0 = Date.now();
 	const res = await apiFetch('/games/car-race/bet', {
 		method: 'POST',
 		retryOnFailover: false,
@@ -660,17 +639,21 @@ export async function placeCarRaceBet(
 			requestId: createRaceRequestId()
 		})
 	});
+	const t1 = Date.now();
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) {
 		throw new Error(data.error || 'Could not place bet.');
 	}
+	const serverTimeMs = Number(data.serverTimeMs ?? t1);
 	return {
 		ok: Boolean(data.ok),
 		roundId: String(data.roundId ?? roundId),
 		totalBet: Math.max(0, Number(data.totalBet ?? 0)),
 		walletBalance: Math.max(0, Number(data.walletBalance ?? 0)),
 		myBets: data.myBets && typeof data.myBets === 'object' ? (data.myBets as Record<string, number>) : {},
-		serverTimeMs: Number(data.serverTimeMs ?? Date.now())
+		state: parseCarRacePublicState(data.state) ?? undefined,
+		serverTimeMs,
+		estimatedOffsetMs: serverTimeMs - Math.round((t0 + t1) / 2)
 	};
 }
 

@@ -25,6 +25,7 @@
 		CheckCheck,
 		ChevronRight,
 		Clock,
+		Gem,
 		Send,
 		ShieldAlert,
 		ShieldCheck,
@@ -59,6 +60,24 @@
 		pending?: boolean;
 	}
 
+	interface SystemInboxState {
+		lastMessage: string;
+		lastMessageAt: number;
+		unreadCount: number;
+	}
+
+	interface SystemMessageItem {
+		id: string;
+		type: string;
+		title: string;
+		text: string;
+		amount?: number;
+		senderName?: string;
+		senderUserId?: string;
+		senderAvatarUrl?: string;
+		createdAt: number;
+	}
+
 	interface ActivePeer {
 		uid: string;
 		userId: string;
@@ -76,9 +95,13 @@
 	let isInboxLoading = $state(true);
 
 	let conversations = $state<InboxConversation[]>([]);
+	let systemInbox = $state<SystemInboxState>({ lastMessage: '', lastMessageAt: 0, unreadCount: 0 });
+	let systemMessages = $state<SystemMessageItem[]>([]);
+	let isSystemLoading = $state(false);
 	let officialNoticeBanner = $state('');
 
-	// Active 1-to-1 Chat State (?to=<userId>)
+	// Active Views: ?system=1 OR ?to=<userId>
+	let isSystemView = $derived((page.url.searchParams.get('system') ?? '').trim() === '1');
 	let toParam = $derived((page.url.searchParams.get('to') ?? '').trim());
 	let activePeer = $state<ActivePeer | null>(null);
 	let isPeerLoading = $state(false);
@@ -102,7 +125,6 @@
 	let showEmojiPicker = $state(false);
 	let emojiPickerHostEl = $state<HTMLDivElement | null>(null);
 
-	// Unread conversations automatically pinned at TOP, then sorted by latest message time
 	let sortedConversations = $derived.by(() => {
 		return [...conversations].sort((a, b) => {
 			const aUnread = (Number(a.unreadCount) || 0) > 0 ? 1 : 0;
@@ -112,7 +134,6 @@
 		});
 	});
 
-	// Merge older paginated history + live latest window + optimistic pending bubbles
 	let combinedMessages = $derived.by(() => {
 		const map = new Map<string, ChatMessage>();
 
@@ -181,6 +202,17 @@
 		});
 	}
 
+	function formatFullSystemTime(ts: number): string {
+		if (!ts) return '';
+		return new Date(ts).toLocaleString('en-IN', {
+			day: '2-digit',
+			month: 'short',
+			hour: '2-digit',
+			minute: '2-digit',
+			hour12: true
+		});
+	}
+
 	function getDateDividerLabel(ts: number): string {
 		const target = new Date(ts);
 		const today = new Date();
@@ -205,7 +237,6 @@
 		});
 	}
 
-	// Client-side direct RTDB read reset (zero Go backend load)
 	function markChatAsReadClient(peerUid: string) {
 		const me = auth.currentUser;
 		if (!me || !peerUid) return;
@@ -216,7 +247,12 @@
 		void set(ref(rtdb, `dm_inbox/${me.uid}/${peerUid}/unreadCount`), 0).catch(() => {});
 	}
 
-	// Mount Emoji Picker web component dynamically when toggled open
+	function markSystemAsReadClient() {
+		const me = auth.currentUser;
+		if (!me || systemInbox.unreadCount <= 0) return;
+		void set(ref(rtdb, `system_inbox/${me.uid}/unreadCount`), 0).catch(() => {});
+	}
+
 	$effect(() => {
 		if (!showEmojiPicker || !emojiPickerHostEl) return;
 
@@ -258,9 +294,10 @@
 		};
 	});
 
-	// 1. Auth & Realtime Inbox Subscription (Direct RTDB)
+	// 1. Auth & Realtime DM Inbox + System Inbox Subscriptions
 	onMount(() => {
 		let unsubInbox: (() => void) | null = null;
+		let unsubSysInbox: (() => void) | null = null;
 
 		const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
 			if (!firebaseUser) {
@@ -290,12 +327,77 @@
 					isInboxLoading = false;
 				}
 			);
+
+			if (unsubSysInbox) unsubSysInbox();
+			const sysInboxRef = ref(rtdb, `system_inbox/${firebaseUser.uid}`);
+			unsubSysInbox = onValue(
+				sysInboxRef,
+				(snapshot) => {
+					const val = snapshot.val() as Partial<SystemInboxState> | null;
+					systemInbox = {
+						lastMessage: typeof val?.lastMessage === 'string' ? val.lastMessage : '',
+						lastMessageAt: Number(val?.lastMessageAt ?? 0),
+						unreadCount: Math.max(0, Number(val?.unreadCount ?? 0) || 0)
+					};
+				},
+				() => {}
+			);
 		});
 
 		return () => {
 			unsubAuth();
 			if (unsubInbox) unsubInbox();
+			if (unsubSysInbox) unsubSysInbox();
 		};
+	});
+
+	// 1B. Subscribe to Realtime System Messages when ?system=1 is open
+	$effect(() => {
+		const me = currentUser;
+		if (!me || !isSystemView) {
+			systemMessages = [];
+			isSystemLoading = false;
+			return;
+		}
+
+		isSystemLoading = true;
+		const sysQuery = query(
+			ref(rtdb, `system_messages/${me.uid}`),
+			orderByKey(),
+			limitToLast(60)
+		);
+
+		const unsubSys = onValue(
+			sysQuery,
+			(snapshot) => {
+				const raw = snapshot.val() as Record<string, SystemMessageItem> | null;
+				if (!raw) {
+					systemMessages = [];
+				} else {
+					systemMessages = Object.entries(raw)
+						.map(([key, val]) => ({
+							...val,
+							id: val.id || key
+						}))
+						.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+				}
+				isSystemLoading = false;
+				markSystemAsReadClient();
+			},
+			() => {
+				isSystemLoading = false;
+			}
+		);
+
+		return () => {
+			unsubSys();
+		};
+	});
+
+	$effect(() => {
+		if (isSystemView && systemInbox.unreadCount > 0) {
+			markSystemAsReadClient();
+		}
 	});
 
 	// 2. Resolve Active Peer whenever ?to=... changes
@@ -303,7 +405,7 @@
 		const target = toParam;
 		const me = currentUser;
 
-		if (!me || !target) {
+		if (!me || !target || isSystemView) {
 			activePeer = null;
 			peerError = '';
 			isPeerLoading = false;
@@ -317,7 +419,6 @@
 			return;
 		}
 
-		// Fast path: match from already-loaded RTDB inbox
 		const existing = conversations.find(
 			(c) => c.peerUserId === target || c.peerUid === target
 		);
@@ -343,11 +444,9 @@
 		(async () => {
 			try {
 				const idToken = await me.getIdToken();
-				const res = await apiFetch(`/users/profile/${encodeURIComponent(target)}`,
-					{
-						headers: { Authorization: `Bearer ${idToken}` }
-					}
-				);
+				const res = await apiFetch(`/users/profile/${encodeURIComponent(target)}`, {
+					headers: { Authorization: `Bearer ${idToken}` }
+				});
 				const data = await res.json().catch(() => ({}));
 				if (cancelled) return;
 
@@ -470,7 +569,6 @@
 		}
 	});
 
-	// 4. Infinite Scroll Upwards for Previous Messages
 	async function loadOlderMessages() {
 		if (
 			!currentUser ||
@@ -544,6 +642,11 @@
 		}
 	}
 
+	function openSystemMessages() {
+		triggerHaptic(ImpactStyle.Light);
+		void goto('/messages?system=1');
+	}
+
 	function openConversation(conv: InboxConversation) {
 		triggerHaptic(ImpactStyle.Light);
 		void goto(`/messages?to=${encodeURIComponent(conv.peerUserId || conv.peerUid)}`);
@@ -566,7 +669,6 @@
 		}, 2400);
 	}
 
-	// Write message via Go Backend (permanent; no delete/unsend)
 	async function handleSendMessage(e?: SubmitEvent) {
 		if (e) e.preventDefault();
 		if (!currentUser || !activePeer || isSending) return;
@@ -632,11 +734,16 @@
 </script>
 
 <svelte:head>
-	<title>{activePeer ? `${activePeer.username} • Messages` : 'Messages • VibeLive'}</title>
+	<title>
+		{isSystemView
+			? 'System Messages • VibeLive'
+			: activePeer
+				? `${activePeer.username} • Messages`
+				: 'Messages • VibeLive'}
+	</title>
 </svelte:head>
 
 {#if !isAuthReady}
-	<!-- Shimmer Skeleton Screen matching Profile page (#f8f5fb) -->
 	<div
 		class="min-h-dvh w-full bg-[#f8f5fb] px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[calc(7.5rem+env(safe-area-inset-bottom))] text-zinc-900 dark:bg-[radial-gradient(circle_at_50%_10%,#5b1030_0%,#2d0717_46%,#130209_100%)] dark:text-white"
 	>
@@ -662,6 +769,108 @@
 			</div>
 		</div>
 	</div>
+{:else if isSystemView}
+	<!-- ===================================================================== -->
+	<!-- VIEW 1B: LIVE SYSTEM MESSAGES (?system=1)                             -->
+	<!-- ===================================================================== -->
+	<div
+		class="flex h-dvh w-full flex-col overflow-hidden bg-[#f8f5fb] text-zinc-900 select-none dark:bg-[radial-gradient(circle_at_50%_10%,#5b1030_0%,#2d0717_46%,#130209_100%)] dark:text-white"
+	>
+		<header
+			class="z-20 flex shrink-0 items-center gap-3 border-b border-pink-200/70 bg-white/95 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 shadow-[0_8px_24px_rgba(255,46,147,0.06)] backdrop-blur-xl dark:border-pink-300/15 dark:bg-[#230613]/92"
+		>
+			<button
+				type="button"
+				onclick={closeActiveChat}
+				aria-label="Back to messages"
+				class="flex h-10 w-10 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-2xl border border-pink-200/70 bg-pink-50/80 text-zinc-800 transition hover:bg-pink-100/80 active:scale-95 dark:border-pink-300/20 dark:bg-white/[0.06] dark:text-white"
+			>
+				<ArrowLeft class="h-5 w-5" />
+			</button>
+
+			<div class="flex min-w-0 flex-1 items-center gap-2.5">
+				<span
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300"
+				>
+					<Bell class="h-5 w-5" />
+				</span>
+				<div class="min-w-0">
+					<p class="truncate text-sm font-extrabold text-zinc-900 dark:text-white">
+						System Messages
+					</p>
+					<p class="truncate text-[11px] font-medium text-zinc-500 dark:text-pink-200/60">
+						Official account &amp; diamonds alerts
+					</p>
+				</div>
+			</div>
+		</header>
+
+		<div
+			class="mx-auto flex w-full max-w-[480px] flex-1 flex-col gap-3 overflow-y-auto px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))]"
+		>
+			{#if isSystemLoading}
+				<div class="space-y-3">
+					{#each [1, 2, 3] as sk (sk)}
+						<div class="h-24 animate-pulse rounded-[22px] bg-white/80 dark:bg-white/10"></div>
+					{/each}
+				</div>
+			{:else if systemMessages.length === 0}
+				<div
+					class="my-auto flex flex-col items-center rounded-[26px] border border-pink-200/70 bg-white/95 px-6 py-12 text-center shadow-[0_12px_32px_rgba(255,46,147,0.06)] dark:border-pink-300/15 dark:bg-[#230613]/85"
+				>
+					<div
+						class="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300"
+					>
+						<Bell class="h-7 w-7" />
+					</div>
+					<h3 class="mt-3.5 text-sm font-extrabold text-zinc-900 dark:text-white">
+						No system messages yet
+					</h3>
+					<p class="mt-1 max-w-[260px] text-xs leading-relaxed text-zinc-500 dark:text-pink-200/55">
+						Official diamond recharges and account alerts will appear here.
+					</p>
+				</div>
+			{:else}
+				{#each systemMessages as item (item.id)}
+					<div
+						class="rounded-[22px] border border-pink-200/75 bg-white/95 p-4 shadow-[0_8px_24px_rgba(255,46,147,0.06)] backdrop-blur-xl dark:border-pink-300/20 dark:bg-[#230613]/92"
+					>
+						<div class="flex items-start gap-3">
+							<span
+								class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {item.type ===
+								'seller_credit'
+									? 'bg-amber-500/15 text-amber-500 dark:text-amber-300'
+									: 'bg-sky-500/15 text-sky-600 dark:text-sky-300'}"
+							>
+								{#if item.type === 'seller_credit'}
+									<Gem class="h-5 w-5" />
+								{:else}
+									<Bell class="h-5 w-5" />
+								{/if}
+							</span>
+
+							<div class="min-w-0 flex-1">
+								<div class="flex items-center justify-between gap-2">
+									<p class="truncate text-xs font-extrabold text-zinc-900 dark:text-white">
+										{item.title || 'System Notification'}
+									</p>
+									<span class="shrink-0 text-[10px] font-semibold text-zinc-400 dark:text-pink-200/45">
+										{formatFullSystemTime(item.createdAt)}
+									</span>
+								</div>
+
+								<p
+									class="mt-1.5 text-[13px] leading-relaxed font-semibold text-zinc-700 break-words dark:text-pink-50/95"
+								>
+									{item.text}
+								</p>
+							</div>
+						</div>
+					</div>
+				{/each}
+			{/if}
+		</div>
+	</div>
 {:else if toParam}
 	<!-- ===================================================================== -->
 	<!-- VIEW 2: ACTIVE 1-TO-1 CHAT SCREEN (?to=<userId>)                      -->
@@ -669,7 +878,6 @@
 	<div
 		class="flex h-dvh w-full flex-col overflow-hidden bg-[#f8f5fb] text-zinc-900 dark:bg-[radial-gradient(circle_at_50%_10%,#5b1030_0%,#2d0717_46%,#130209_100%)] dark:text-white"
 	>
-		<!-- Sticky Chat Header (Click Avatar or Username -> Redirect to Peer Profile) -->
 		<header
 			class="z-20 flex shrink-0 items-center gap-3 border-b border-pink-200/70 bg-white/95 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 shadow-[0_8px_24px_rgba(255,46,147,0.06)] backdrop-blur-xl dark:border-pink-300/15 dark:bg-[#230613]/92"
 		>
@@ -720,7 +928,6 @@
 			{/if}
 		</header>
 
-		<!-- Scrollable Chat Messages Area with Infinite Scroll Upwards -->
 		<div
 			bind:this={chatScrollEl}
 			onscroll={handleChatScroll}
@@ -754,27 +961,18 @@
 					</button>
 				</div>
 			{:else if isPeerLoading || isChatLoading}
-				<!-- Shimmer Skeleton Bubbles -->
 				<div class="space-y-3.5 pt-2">
 					<div class="flex justify-start">
-						<div
-							class="h-12 w-52 animate-pulse rounded-2xl rounded-bl-sm bg-white shadow-2xs dark:bg-white/10"
-						></div>
+						<div class="h-12 w-52 animate-pulse rounded-2xl rounded-bl-sm bg-white shadow-2xs dark:bg-white/10"></div>
 					</div>
 					<div class="flex justify-end">
-						<div
-							class="h-11 w-44 animate-pulse rounded-2xl rounded-br-sm bg-pink-200/75 dark:bg-pink-500/20"
-						></div>
+						<div class="h-11 w-44 animate-pulse rounded-2xl rounded-br-sm bg-pink-200/75 dark:bg-pink-500/20"></div>
 					</div>
 					<div class="flex justify-start">
-						<div
-							class="h-16 w-64 animate-pulse rounded-2xl rounded-bl-sm bg-white shadow-2xs dark:bg-white/10"
-						></div>
+						<div class="h-16 w-64 animate-pulse rounded-2xl rounded-bl-sm bg-white shadow-2xs dark:bg-white/10"></div>
 					</div>
 					<div class="flex justify-end">
-						<div
-							class="h-12 w-56 animate-pulse rounded-2xl rounded-br-sm bg-pink-200/75 dark:bg-pink-500/20"
-						></div>
+						<div class="h-12 w-56 animate-pulse rounded-2xl rounded-br-sm bg-pink-200/75 dark:bg-pink-500/20"></div>
 					</div>
 				</div>
 			{:else if combinedMessages.length === 0 && activePeer}
@@ -792,18 +990,13 @@
 					</p>
 				</div>
 			{:else}
-				<!-- Top Infinite Scroll Indicator -->
 				{#if isLoadingMore}
 					<div class="mb-3 space-y-2">
 						<div class="flex justify-start">
-							<div
-								class="h-9 w-40 animate-pulse rounded-2xl bg-white shadow-2xs dark:bg-white/10"
-							></div>
+							<div class="h-9 w-40 animate-pulse rounded-2xl bg-white shadow-2xs dark:bg-white/10"></div>
 						</div>
 						<div class="flex justify-end">
-							<div
-								class="h-9 w-36 animate-pulse rounded-2xl bg-pink-200/75 dark:bg-pink-500/15"
-							></div>
+							<div class="h-9 w-36 animate-pulse rounded-2xl bg-pink-200/75 dark:bg-pink-500/15"></div>
 						</div>
 					</div>
 				{:else if !hasMoreHistory && combinedMessages.length >= PAGE_SIZE}
@@ -865,7 +1058,6 @@
 			{/if}
 		</div>
 
-		<!-- Error Toast above Input -->
 		{#if sendError}
 			<div class="mx-auto w-full max-w-[480px] px-4 pb-1.5">
 				<div
@@ -883,7 +1075,6 @@
 			</div>
 		{/if}
 
-		<!-- Bottom Message Composer Bar (Zero blue focus box + Emoji button + Send) -->
 		{#if activePeer && !peerError}
 			<div
 				class="shrink-0 border-t border-pink-200/70 bg-white/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(255,46,147,0.05)] backdrop-blur-xl dark:border-pink-300/15 dark:bg-[#230613]/92"
@@ -929,7 +1120,6 @@
 					</button>
 				</form>
 
-				<!-- Expandable Emoji Picker Drawer -->
 				{#if showEmojiPicker}
 					<div
 						class="mx-auto mt-2.5 w-full max-w-[480px] overflow-hidden rounded-[22px] border border-pink-200/75 bg-white shadow-[0_12px_32px_rgba(255,46,147,0.1)] dark:border-pink-300/20 dark:bg-[#230613]"
@@ -942,12 +1132,11 @@
 	</div>
 {:else}
 	<!-- ===================================================================== -->
-	<!-- VIEW 1: MESSAGES INBOX (Matching Profile Page #f8f5fb Light Design)   -->
+	<!-- VIEW 1: MESSAGES INBOX                                                -->
 	<!-- ===================================================================== -->
 	<div
 		class="relative h-dvh w-full overflow-x-hidden overflow-y-auto overscroll-y-contain bg-[#f8f5fb] text-zinc-900 select-none dark:bg-[radial-gradient(circle_at_50%_10%,#5b1030_0%,#2d0717_46%,#130209_100%)] dark:text-white"
 	>
-		<!-- Ambient Glow (Dark Mode) -->
 		<div
 			class="pointer-events-none fixed top-10 left-1/2 hidden h-64 w-64 -translate-x-1/2 rounded-full bg-[#ff2e93]/20 blur-[75px] dark:block"
 		></div>
@@ -955,35 +1144,60 @@
 		<div
 			class="relative z-10 mx-auto flex w-full max-w-[460px] flex-col px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[calc(7.5rem+env(safe-area-inset-bottom))]"
 		>
-			<!-- Top Title (Same style as My Account) -->
 			<header class="mb-4 flex items-center justify-between px-1">
 				<h1 class="text-xl font-black tracking-tight text-zinc-900 dark:text-white">Messages</h1>
 			</header>
 
 			<main class="flex flex-col gap-3.5">
-				<!-- Pinned Top Official Card: System Messages & Admin Messages -->
+				<!-- Pinned Top Official Card: Live System Messages & Admin Messages -->
 				<section class="space-y-2">
 					<div
 						class="divide-y divide-pink-100 overflow-hidden rounded-[24px] border border-pink-200/70 bg-white/95 shadow-[0_12px_32px_rgba(255,46,147,0.08)] backdrop-blur-xl dark:divide-pink-300/10 dark:border-pink-300/20 dark:bg-[#230613]/92 dark:shadow-[0_18px_45px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)]"
 					>
-						<!-- System Messages -->
+						<!-- Live System Messages -->
 						<button
 							type="button"
-							onclick={() => showOfficialPlaceholder('System Messages')}
-							class="flex w-full cursor-pointer touch-manipulation items-center justify-between px-4 py-3.5 text-left transition hover:bg-pink-50/70 active:scale-[0.99] dark:hover:bg-white/5"
+							onclick={openSystemMessages}
+							class="flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 px-4 py-3.5 text-left transition active:scale-[0.99] {systemInbox.unreadCount > 0
+								? 'bg-pink-50/75 hover:bg-pink-50 dark:bg-[#ff2e93]/10 dark:hover:bg-[#ff2e93]/15'
+								: 'hover:bg-pink-50/70 dark:hover:bg-white/5'}"
 						>
-							<div class="flex items-center gap-3">
+							<div class="flex min-w-0 flex-1 items-center gap-3">
 								<span
 									class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300"
 								>
 									<Bell class="h-[19px] w-[19px]" />
 								</span>
-								<div class="min-w-0">
-									<p class="text-sm font-semibold text-zinc-900 dark:text-white">
-										System Messages
-									</p>
-									<p class="truncate text-xs text-zinc-500 dark:text-pink-200/55">
-										Account alerts &amp; activity updates
+								<div class="min-w-0 flex-1">
+									<div class="flex items-center justify-between gap-2">
+										<div class="flex min-w-0 items-center gap-2">
+											<p class="truncate text-sm font-semibold text-zinc-900 dark:text-white">
+												System Messages
+											</p>
+											{#if systemInbox.unreadCount > 0}
+												<span
+													class="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#ff2e93] px-1.5 text-[10px] font-bold text-white shadow-[0_0_8px_rgba(255,46,147,0.45)]"
+												>
+													{systemInbox.unreadCount > 99 ? '99+' : systemInbox.unreadCount}
+												</span>
+											{/if}
+										</div>
+										{#if systemInbox.lastMessageAt > 0}
+											<span
+												class="shrink-0 text-[11px] font-medium {systemInbox.unreadCount > 0
+													? 'font-semibold text-[#ff2e93] dark:text-[#ff6bb5]'
+													: 'text-zinc-400 dark:text-pink-200/45'}"
+											>
+												{formatRelativeTime(systemInbox.lastMessageAt)}
+											</span>
+										{/if}
+									</div>
+									<p
+										class="mt-0.5 truncate text-xs {systemInbox.unreadCount > 0
+											? 'font-semibold text-zinc-800 dark:text-white/95'
+											: 'text-zinc-500 dark:text-pink-200/55'}"
+									>
+										{systemInbox.lastMessage || 'Account alerts & activity updates'}
 									</p>
 								</div>
 							</div>
@@ -1024,7 +1238,7 @@
 					{/if}
 				</section>
 
-				<!-- Direct Conversations List (Completely hidden if inbox is empty) -->
+				<!-- Direct Conversations List -->
 				{#if isInboxLoading}
 					<div
 						class="divide-y divide-pink-100 overflow-hidden rounded-[24px] border border-pink-200/70 bg-white/95 shadow-[0_12px_32px_rgba(255,46,147,0.08)] dark:divide-pink-300/10 dark:border-pink-300/20 dark:bg-[#230613]/92"
@@ -1065,7 +1279,6 @@
 								/>
 
 								<div class="min-w-0 flex-1">
-									<!-- Top Row: Username + Per-Conversation Unread Count right beside Username -->
 									<div class="flex items-center justify-between gap-2">
 										<div class="flex min-w-0 items-center gap-2">
 											<p class="truncate text-sm font-bold text-zinc-900 dark:text-white">
@@ -1089,7 +1302,6 @@
 										</span>
 									</div>
 
-									<!-- Bottom Row: Up to 2 lines preview of the last message -->
 									<div class="mt-1 flex items-end justify-between gap-2">
 										<p
 											class="line-clamp-2 text-xs leading-relaxed break-words {hasUnread

@@ -73,7 +73,7 @@ class PartySessionStore {
 	seatLayout = $state<6 | 9>(6);
 	rawSeatsMap = $state<Record<string, PartySeatState>>({});
 	seatReactions = $state<Record<string, PartySeatReaction>>({});
-	giftQueue = $state<PartyGiftEvent[]>([]);
+	activeGiftEvent = $state<PartyGiftEvent | null>(null);
 	membersMap = $state<Record<string, PartyPresenceState>>({});
 	ownerStatus = $state<PartyOwnerStatus | null>(null);
 	ownerOfflineRemSec = $state(0);
@@ -94,7 +94,6 @@ class PartySessionStore {
 	toastMsg = $state('');
 
 	isOwner = $derived(Boolean(this.room && this.myUid && this.room.ownerUid === this.myUid));
-	activeGiftEvent = $derived(this.giftQueue[0] ?? null);
 
 	orderedSeats = $derived.by(() => {
 		const list: PartySeatState[] = [];
@@ -190,8 +189,14 @@ class PartySessionStore {
 		}, 2500);
 	}
 
+	getServerNowMs(): number {
+		return Date.now() + this.serverOffsetMs;
+	}
+
 	finishGiftEvent(eventId: string) {
-		this.giftQueue = this.giftQueue.filter((evt) => evt.eventId !== eventId);
+		if (this.activeGiftEvent?.eventId === eventId) {
+			this.activeGiftEvent = null;
+		}
 	}
 
 	private clearReactionForSeat(seatKey: string) {
@@ -288,7 +293,7 @@ class PartySessionStore {
 		this.ownerOfflineRemSec = 0;
 		this.chatMessages = [];
 		this.seenChatIds.clear();
-		this.giftQueue = [];
+		this.activeGiftEvent = null;
 		this.seenGiftEventIds.clear();
 		this.lastReactionSentAt = 0;
 		this.ownerFollowLoaded = false;
@@ -685,10 +690,10 @@ class PartySessionStore {
 
 		if (mySeq !== this.joinSeq) return;
 
-		// Ephemeral chat & gift queue start clean on every fresh room entry
+		// Ephemeral chat & active gift start clean on every fresh room entry
 		this.chatMessages = [];
 		this.seenChatIds.clear();
-		this.giftQueue = [];
+		this.activeGiftEvent = null;
 		this.seenGiftEventIds.clear();
 		this.pushChatLocal({
 			id: `admin_welcome_${Date.now()}`,
@@ -745,6 +750,17 @@ class PartySessionStore {
 			}
 			void this.restoreMyPresence(true);
 		});
+
+		const serverOffsetUnsub = onValue(
+			rtdbRef(rtdb, '.info/serverTimeOffset'),
+			(snap) => {
+				const val = snap.val();
+				if (typeof val === 'number' && Number.isFinite(val)) {
+					this.serverOffsetMs = val;
+				}
+			},
+			() => {}
+		);
 
 		const metaUnsub = onValue(
 			metaRef,
@@ -1023,32 +1039,32 @@ class PartySessionStore {
 			() => {}
 		);
 
-		const giftEventsQuery = rtdbQuery(
-			rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/gift_events`),
-			orderByChild('createdAt'),
-			startAt(joinServerMs)
-		);
-		const giftEventsUnsub = onChildAdded(
-			giftEventsQuery,
+		// Direct live slot listener: instant User A -> User B sync, mid-animation catch-up, & instant interrupt on 2nd gift
+		const giftEventsUnsub = onValue(
+			rtdbRef(rtdb, `party_rooms/${activeRoom.roomId}/gift_events/current`),
 			(snap) => {
-				if (!snap.key) return;
-				const evt = parsePartyGiftEvent(snap.key, snap.val());
+				if (!snap.exists()) return;
+				const evt = parsePartyGiftEvent('current', snap.val());
 				if (!evt) return;
 				if (evt.sessionId && evt.sessionId !== activeRoom.sessionId) return;
 				if (this.seenGiftEventIds.has(evt.eventId)) return;
 
 				const estNow = Date.now() + this.serverOffsetMs;
-				if (evt.createdAt > 0 && estNow - evt.createdAt > 12_000) return;
+				// Up to 25s window so mid-animation joiners catch up in exact sync; ignore older finished gifts
+				if (evt.createdAt > 0 && estNow - evt.createdAt > 25_000) {
+					this.seenGiftEventIds.add(evt.eventId);
+					return;
+				}
 
 				this.seenGiftEventIds.add(evt.eventId);
-				const nextQueue = [...this.giftQueue, evt];
-				this.giftQueue = nextQueue.length > 10 ? nextQueue.slice(-10) : nextQueue;
+				this.activeGiftEvent = evt;
 			},
 			() => {}
 		);
 
 		this.rtdbUnsubs.push(
 			connectedUnsub,
+			serverOffsetUnsub,
 			metaUnsub,
 			ownerStatusUnsub,
 			presenceUnsub,

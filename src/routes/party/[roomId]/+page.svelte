@@ -323,9 +323,10 @@
 			</div>
 		{/if}
 
-		<!-- Full-Screen Realtime Gift Player (Flying Thumbnail -> SVGA / Zero-Icon MP4) -->
+		<!-- Full-Screen Realtime Gift Player (Flying Thumbnail -> Synced SVGA / Zero-Icon MP4) -->
 		<PartyGiftPlayer
 			event={partySession.activeGiftEvent}
+			getServerNowMs={() => partySession.getServerNowMs()}
 			onFinished={(eventId) => partySession.finishGiftEvent(eventId)}
 		/>
 

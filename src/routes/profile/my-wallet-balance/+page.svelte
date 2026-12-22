@@ -94,6 +94,8 @@
 				return 'Reward';
 			case 'admin_credit':
 				return 'Admin Credit';
+			case 'seller_credit':
+				return 'Official Seller';
 			default:
 				return 'Wallet';
 		}
