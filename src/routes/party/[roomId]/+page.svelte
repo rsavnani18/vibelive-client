@@ -6,13 +6,17 @@
 	import { isNativeApp } from '#lib/auth';
 	import { auth } from '#lib/firebase';
 	import { partySession } from '#lib/stores/partySession.svelte';
+	import { partyYouTube } from '#lib/stores/partyYouTube.svelte';
 	import ChatArea from '#lib/components/party/ChatArea.svelte';
 	import PartyBottomNav from '#lib/components/party/PartyBottomNav.svelte';
+	import PartyCarRaceFab from '#lib/components/party/PartyCarRaceFab.svelte';
 	import PartyEmojiSheet from '#lib/components/party/PartyEmojiSheet.svelte';
 	import PartyGiftPlayer from '#lib/components/party/PartyGiftPlayer.svelte';
 	import PartyGiftSheet from '#lib/components/party/PartyGiftSheet.svelte';
 	import PartyHeader from '#lib/components/party/PartyHeader.svelte';
 	import PartySheets from '#lib/components/party/PartySheets.svelte';
+	import PartyYouTubeModal from '#lib/components/party/PartyYouTubeModal.svelte';
+	import PartyYouTubePlayer from '#lib/components/party/PartyYouTubePlayer.svelte';
 	import SeatsArea from '#lib/components/party/SeatsArea.svelte';
 	import VibeRaceSheet from '#lib/components/party/VibeRaceSheet.svelte';
 	import { Button } from '#lib/components/ui/button';
@@ -39,8 +43,10 @@
 	let lockedGiftTargetUid = $state<string | null>(null);
 	let showSelfSeat = $state(false);
 	let showCarRace = $state(false);
+	let showYouTubeModal = $state(false);
 	let carRaceEnabled = $state(isCarRaceEnabled());
 	let vibeRaceSheetRef = $state<{ handleBackPress: () => boolean } | null>(null);
+	let ytPlayerRef = $state<{ exitFullscreenIfOpen: () => boolean } | null>(null);
 	let miniTarget = $state<PartyMiniTarget | null>(null);
 
 	function tapHaptic(style: ImpactStyle = ImpactStyle.Light) {
@@ -49,12 +55,14 @@
 
 	async function handleMinimizeToPip() {
 		tapHaptic(ImpactStyle.Light);
+		ytPlayerRef?.exitFullscreenIfOpen();
 		showEmojiSheet = false;
 		showMembers = false;
 		showExitConfirm = false;
 		showMenu = false;
 		showGift = false;
 		showCarRace = false;
+		showYouTubeModal = false;
 		lockedGiftTargetUid = null;
 		showSelfSeat = false;
 		miniTarget = null;
@@ -62,7 +70,14 @@
 	}
 
 	function closeAnyOpenSheet(): boolean {
-		// Exact back priority: Speed Rank / Rules / History sub-sheet -> Vibe Race -> other sheets -> PiP
+		// Exact back priority: YouTube fullscreen -> YouTube modal -> Vibe Race -> other sheets -> PiP
+		if (ytPlayerRef?.exitFullscreenIfOpen()) {
+			return true;
+		}
+		if (showYouTubeModal) {
+			if (!partyYouTube.isUpdating) showYouTubeModal = false;
+			return true;
+		}
 		if (vibeRaceSheetRef?.handleBackPress()) {
 			return true;
 		}
@@ -97,6 +112,17 @@
 		return false;
 	}
 
+	// Bind / unbind synced RTDB YouTube stream for the currently active room session
+	$effect(() => {
+		const activeRoom = partySession.room;
+		const sid = partySession.activeSessionId;
+		if (activeRoom && sid) {
+			partyYouTube.bindRoom(activeRoom.roomId, sid);
+		} else {
+			partyYouTube.unbind();
+		}
+	});
+
 	// Auto-close emoji sheet if user leaves seat or is removed by host
 	$effect(() => {
 		if (!partySession.mySeat && showEmojiSheet) {
@@ -118,6 +144,7 @@
 		showMenu = false;
 		showGift = false;
 		showCarRace = false;
+		showYouTubeModal = false;
 		lockedGiftTargetUid = null;
 		showSelfSeat = false;
 		miniTarget = null;
@@ -173,6 +200,7 @@
 			destroyed = true;
 			if (unsubAuth) unsubAuth();
 			if (removeBackListener) removeBackListener();
+			partyYouTube.unbind();
 			// Intentionally keep partySession alive so navigating away smoothly shows PiP!
 		};
 	});
@@ -389,7 +417,27 @@
 			</div>
 		{/if}
 
-		<!-- 2. SEATS AREA -->
+		<!-- 1B. SYNCED YOUTUBE STREAM STAGE (When Active) -->
+		{#if partyYouTube.state}
+			<PartyYouTubePlayer
+				bind:this={ytPlayerRef}
+				ytState={partyYouTube.state}
+				isOwner={partySession.isOwner}
+				isBusy={partyYouTube.isUpdating}
+				chatMessages={partySession.chatMessages}
+				membersMap={partySession.membersMap}
+				getServerNowMs={() => partySession.getServerNowMs()}
+				onOwnerTogglePlay={(nextStatus, sec) =>
+					void partyYouTube.ownerSetPlayback(nextStatus, sec)}
+				onOwnerSeek={(sec) => void partyYouTube.ownerSeek(sec)}
+				onOwnerChangeVideo={() => {
+					showYouTubeModal = true;
+				}}
+				onOwnerStop={() => void partyYouTube.ownerStop()}
+			/>
+		{/if}
+
+		<!-- 2. SEATS AREA (Compact 3x2 / 4+5 when YouTube is active) -->
 		<SeatsArea
 			seatLayout={partySession.seatLayout}
 			seats={partySession.orderedSeats}
@@ -397,11 +445,14 @@
 			speakingLevels={partySession.speakingLevels}
 			seatReactions={partySession.seatReactions}
 			isBusy={partySession.seatBusy}
+			compact={partyYouTube.isActive}
 			onSeatTap={handleSeatTap}
 		/>
 
-		<!-- 3. EPHEMERAL LIVE CHAT AREA -->
-		<ChatArea messages={partySession.chatMessages} />
+		<!-- 3. EPHEMERAL LIVE CHAT AREA (Floats inside YouTube stage when video is playing) -->
+		{#if !partyYouTube.isActive}
+			<ChatArea messages={partySession.chatMessages} />
+		{/if}
 
 		<!-- 4. BOTTOM NAVIGATION BAR -->
 		<PartyBottomNav
@@ -431,6 +482,14 @@
 			}}
 		/>
 
+		<!-- Floating Draggable Car Race Shortcut Circle (No Text, Tap -> Vibe Race Sheet) -->
+		<PartyCarRaceFab
+			visible={carRaceEnabled && !showCarRace}
+			onOpen={() => {
+				showCarRace = true;
+			}}
+		/>
+
 		<!-- 5. REALTIME LOTTIE SEAT REACTIONS BOTTOM SHEET -->
 		<PartyEmojiSheet
 			bind:open={showEmojiSheet}
@@ -457,6 +516,17 @@
 			/>
 		{/if}
 
+		<!-- 7B. ADD YOUTUBE URL MODAL (Owner Only) -->
+		{#if partySession.isOwner}
+			<PartyYouTubeModal
+				bind:open={showYouTubeModal}
+				isCurrentlyPlaying={partyYouTube.isActive}
+				isBusy={partyYouTube.isUpdating}
+				onPlayUrl={(rawUrl) => partyYouTube.ownerStartUrl(rawUrl)}
+				onStopStream={() => partyYouTube.ownerStop()}
+			/>
+		{/if}
+
 		<!-- 8. SHADCN BOTTOM SHEETS & EXIT CONFIRM DIALOG -->
 		<PartySheets
 			room={partySession.room}
@@ -467,6 +537,7 @@
 			speakerMuted={partySession.speakerMuted}
 			mySeat={partySession.mySeat}
 			{carRaceEnabled}
+			isYouTubeActive={partyYouTube.isActive}
 			bind:showMembers
 			bind:showExitConfirm
 			bind:showMenu
@@ -496,6 +567,9 @@
 			}}
 			onOpenCarRace={() => {
 				showCarRace = true;
+			}}
+			onOpenYouTube={() => {
+				showYouTubeModal = true;
 			}}
 			onToggleSpeaker={() => partySession.toggleSpeaker()}
 			onToggleSelfMic={() => void partySession.toggleSelfMic()}

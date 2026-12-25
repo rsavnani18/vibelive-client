@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { apiFetch } from '#lib/apiConfig';
+	import { apiFetch, wakeGamesEngine } from '#lib/apiConfig';
 	import { auth, db } from '#lib/firebase';
 	import { logoutUser } from '#lib/auth';
 	import { isPartyRoomStaleClient, parsePartyRoom, type PartyRoom } from '#lib/party';
@@ -267,6 +267,9 @@
 	}
 
 	onMount(() => {
+		// Silent background ping to wake Render games engine (/health) on Home entry
+		void wakeGamesEngine();
+
 		if (page.url.searchParams.get('ended') === '1') {
 			showStatusToast('Host ended the party room');
 			try {
@@ -317,7 +320,10 @@
 				<div class="h-4 w-16 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
 				<div class="h-4 w-14 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
 			</div>
-			<div class="h-9 w-9 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
+			<div class="flex items-center gap-2">
+				<div class="h-10 w-10 animate-pulse rounded-full bg-pink-100 dark:bg-white/10"></div>
+				<div class="h-10 w-10 animate-pulse rounded-full bg-amber-100 dark:bg-amber-400/15"></div>
+			</div>
 		</div>
 		<div class="mx-auto grid w-full max-w-[480px] grid-cols-2 gap-3 p-4">
 			{#each Array.from({ length: 6 }) as _, i (i)}
@@ -363,7 +369,7 @@
 			</div>
 		{/if}
 
-		<!-- Fixed Top Header (Tabs Left + Search Right) -->
+		<!-- Fixed Top Header (Tabs Left + Search & Trophy Right) -->
 		<Navbar {tabs} bind:activeIndex={activeTabIndex} />
 
 		<!-- Horizontal Swipeable Tab Content + Pull-to-Refresh -->

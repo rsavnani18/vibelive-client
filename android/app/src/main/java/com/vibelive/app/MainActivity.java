@@ -6,7 +6,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
@@ -22,10 +26,11 @@ public class MainActivity extends BridgeActivity {
     public static volatile boolean isActivityResumed = false;
 
     private static final String[] ALLOWED_ROUTE_PREFIXES = new String[] {
-            "/home", "/messages", "/profile", "/party/", "/u/", "/create-party"
+            "/home", "/messages", "/profile", "/party/", "/u/", "/create-party", "/rankings"
     };
 
     private volatile String pendingRoute = null;
+    private volatile boolean keepScreenOnActive = false;
 
     private final BroadcastReceiver fgPushReceiver = new BroadcastReceiver() {
         @Override
@@ -68,6 +73,66 @@ public class MainActivity extends BridgeActivity {
                     pendingRoute = null;
                     return route == null ? "" : route;
                 }
+
+                @JavascriptInterface
+                public void setKeepScreenOn(boolean enable) {
+                    keepScreenOnActive = enable;
+                    runOnUiThread(() -> applyKeepScreenOnFlag(enable));
+                }
+
+                @JavascriptInterface
+                public void startPartyRoomService(String roomId, String roomTitle, boolean micActive) {
+                    runOnUiThread(() -> {
+                        // Android 12+ allows starting a new FGS only while foregrounded (or updating if already running)
+                        if (!isActivityResumed && !PartyRoomService.isRunning) {
+                            return;
+                        }
+                        try {
+                            Intent svc = new Intent(MainActivity.this, PartyRoomService.class);
+                            svc.setAction(PartyRoomService.ACTION_START_OR_UPDATE);
+                            svc.putExtra(PartyRoomService.EXTRA_ROOM_ID, roomId == null ? "" : roomId);
+                            svc.putExtra(PartyRoomService.EXTRA_ROOM_TITLE, roomTitle == null ? "" : roomTitle);
+                            svc.putExtra(PartyRoomService.EXTRA_MIC_ACTIVE, micActive);
+                            ContextCompat.startForegroundService(MainActivity.this, svc);
+                        } catch (Exception ignored) {
+                        }
+                    });
+                }
+
+                @JavascriptInterface
+                public void stopPartyRoomService() {
+                    keepScreenOnActive = false;
+                    runOnUiThread(() -> {
+                        applyKeepScreenOnFlag(false);
+                        stopPartyRoomServiceInternal();
+                    });
+                }
+
+                @JavascriptInterface
+                public boolean isIgnoringBatteryOptimizations() {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    return pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+                }
+
+                @JavascriptInterface
+                public void openBatteryOptimizationSettings() {
+                    runOnUiThread(() -> {
+                        try {
+                            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                            startActivity(intent);
+                        } catch (Exception e) {
+                            try {
+                                Intent fallback = new Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", getPackageName(), null)
+                                );
+                                startActivity(fallback);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    });
+                }
             }, "VibeLiveNative");
         }
     }
@@ -87,6 +152,7 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         isActivityResumed = true;
+        applyKeepScreenOnFlag(keepScreenOnActive);
         IntentFilter filter = new IntentFilter(getPackageName() + ".FG_PUSH");
         ContextCompat.registerReceiver(this, fgPushReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
@@ -99,6 +165,34 @@ public class MainActivity extends BridgeActivity {
         } catch (IllegalArgumentException ignored) {
         }
         super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (isFinishing()) {
+            keepScreenOnActive = false;
+            applyKeepScreenOnFlag(false);
+            stopPartyRoomServiceInternal();
+        }
+        super.onDestroy();
+    }
+
+    private void applyKeepScreenOnFlag(boolean enable) {
+        if (getWindow() == null) return;
+        if (enable) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private void stopPartyRoomServiceInternal() {
+        try {
+            Intent svc = new Intent(this, PartyRoomService.class);
+            svc.setAction(PartyRoomService.ACTION_STOP);
+            stopService(svc);
+        } catch (Exception ignored) {
+        }
     }
 
     private void captureRouteFromIntent(Intent intent) {

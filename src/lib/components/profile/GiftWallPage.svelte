@@ -16,7 +16,6 @@
 	} = $props();
 
 	let username = $state('');
-	let totalGiftCount = $state(0);
 	let gifts = $state<ReceivedGiftItem[]>([]);
 	let isLoading = $state(true);
 	let errorMsg = $state('');
@@ -64,7 +63,6 @@
 			}
 
 			username = String(data.username ?? '');
-			totalGiftCount = Math.max(0, Number(data.totalGiftCount ?? 0));
 			gifts = Array.isArray(data.gifts)
 				? data.gifts
 						.map((g: Record<string, unknown>) => ({
@@ -95,7 +93,7 @@
 	});
 </script>
 
-<div class="min-h-dvh bg-[#faf6fc] text-zinc-900 dark:bg-[#1a040e] dark:text-white">
+<div class="min-h-dvh bg-[#faf6fc] text-zinc-900 select-none dark:bg-[#1a040e] dark:text-white">
 	<!-- Sticky Header -->
 	<header
 		class="sticky top-0 z-30 border-b border-pink-100/90 bg-white/92 backdrop-blur-xl dark:border-pink-300/15 dark:bg-[#220512]/92"
@@ -107,7 +105,7 @@
 				type="button"
 				onclick={handleBack}
 				aria-label="Go back"
-				class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-50 text-zinc-800 transition active:scale-90 dark:bg-white/10 dark:text-white"
+				class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-pink-50 text-zinc-800 transition active:scale-90 dark:bg-white/10 dark:text-white"
 			>
 				<ChevronLeft class="h-5 w-5 stroke-[2.4]" />
 			</button>
@@ -127,9 +125,11 @@
 
 	<main class="mx-auto w-full max-w-[480px] px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
 		{#if isLoading}
-			<div class="flex h-[55dvh] flex-col items-center justify-center gap-2.5 text-zinc-500 dark:text-pink-200/70">
+			<div
+				class="flex h-[55dvh] flex-col items-center justify-center gap-2.5 text-zinc-500 dark:text-pink-200/70"
+			>
 				<Loader2 class="h-7 w-7 animate-spin text-[#ff2e93]" />
-				<p class="text-xs font-bold">Loading gift wall...</p>
+				<p class="text-xs font-bold">Loading gifts...</p>
 			</div>
 		{:else if errorMsg}
 			<div class="flex h-[55dvh] flex-col items-center justify-center gap-3 text-center">
@@ -137,7 +137,7 @@
 				<button
 					type="button"
 					onclick={() => void loadGiftWall()}
-					class="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff2e93] to-[#ff6f91] px-5 py-2 text-xs font-extrabold text-white shadow-md active:scale-95"
+					class="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff2e93] to-[#ff6f91] px-5 py-2 text-xs font-extrabold text-white shadow-md active:scale-95"
 				>
 					<RefreshCw class="h-3.5 w-3.5" />
 					<span>Retry</span>
@@ -154,38 +154,19 @@
 				</div>
 				<h2 class="mt-4 text-sm font-extrabold">No gifts received yet</h2>
 				<p class="mt-1 max-w-[240px] text-xs text-zinc-500 dark:text-pink-200/60">
-					Gifts received in live party rooms will appear here with total counts.
+					Gifts received in live party rooms will appear here.
 				</p>
 			</div>
 		{:else}
-			<!-- Summary Banner -->
-			<div
-				class="mb-4 flex items-center justify-between rounded-2xl border border-pink-200/80 bg-gradient-to-r from-[#ff2e93]/10 via-pink-50 to-purple-50 px-4 py-3 dark:border-pink-300/20 dark:from-[#ff2e93]/20 dark:via-[#2c091a] dark:to-[#22071b]"
-			>
-				<div class="flex items-center gap-2.5">
-					<div class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#ff2e93] to-[#ff6f91] text-white shadow-sm">
-						<Gift class="h-4 w-4" />
-					</div>
-					<div>
-						<p class="text-[11px] font-bold text-zinc-500 dark:text-pink-200/70">Total Gifts Received</p>
-						<p class="text-base leading-tight font-black text-zinc-900 tabular-nums dark:text-white">
-							{formatCount(totalGiftCount)}
-						</p>
-					</div>
-				</div>
-
-				<span class="rounded-full bg-white/85 px-3 py-1 text-[11px] font-extrabold text-[#ff2e93] shadow-xs dark:bg-white/10 dark:text-pink-200">
-					{gifts.length} {gifts.length === 1 ? 'Type' : 'Types'}
-				</span>
-			</div>
-
-			<!-- 3-Column Gift Wall Grid (Thumbnail + Name + Total Count only) -->
+			<!-- Direct Gift Grid (Thumbnail + Count only) -->
 			<div class="grid grid-cols-3 gap-3">
 				{#each gifts as gift (gift.id)}
 					<div
 						class="flex flex-col items-center rounded-2xl border border-pink-100 bg-white px-2.5 py-3 shadow-xs dark:border-pink-300/15 dark:bg-[#2a0717]/90"
 					>
-						<div class="flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl bg-pink-50/70 p-1.5 dark:bg-white/5">
+						<div
+							class="flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl bg-pink-50/70 p-1.5 dark:bg-white/5"
+						>
 							{#if gift.imageUrl}
 								<img
 									src={gift.imageUrl}
@@ -198,12 +179,8 @@
 							{/if}
 						</div>
 
-						<p class="mt-2 w-full truncate text-center text-xs font-bold text-zinc-700 dark:text-pink-100/90">
-							{gift.name}
-						</p>
-
 						<span
-							class="mt-1 rounded-full bg-pink-100/90 px-2.5 py-0.5 text-xs font-black text-[#ff2e93] tabular-nums dark:bg-[#ff2e93]/20 dark:text-[#ff70b8]"
+							class="mt-2 rounded-full bg-pink-100/90 px-2.5 py-0.5 text-xs font-black text-[#ff2e93] tabular-nums dark:bg-[#ff2e93]/20 dark:text-[#ff70b8]"
 						>
 							x{formatCount(gift.count)}
 						</span>

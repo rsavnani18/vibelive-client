@@ -3,11 +3,11 @@
 	import { page } from '$app/state';
 	import { getUnreadMessagesCount } from '#lib/stores/unreadMessages.svelte';
 	import { Haptics, ImpactStyle } from '@capacitor/haptics';
-	import { Compass, House, MessageCircle, UserRound } from '@lucide/svelte';
+	import { Gamepad2, House, MessageCircle, UserRound } from '@lucide/svelte';
 	import type { Component } from 'svelte';
 
 	interface NavItem {
-		id: 'home' | 'feeds' | 'messages' | 'profile';
+		id: 'home' | 'games' | 'messages' | 'profile';
 		label: string;
 		href: string;
 		icon: Component<{ class?: string; strokeWidth?: number }>;
@@ -23,7 +23,7 @@
 
 	const navItems: NavItem[] = [
 		{ id: 'home', label: 'Home', href: '/home', icon: House },
-		{ id: 'feeds', label: 'Feeds', href: '/feeds', icon: Compass },
+		{ id: 'games', label: 'Games', href: '/games', icon: Gamepad2 },
 		{ id: 'messages', label: 'Messages', href: '/messages', icon: MessageCircle },
 		{ id: 'profile', label: 'Profile', href: '/profile', icon: UserRound }
 	];

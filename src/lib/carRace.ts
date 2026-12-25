@@ -134,6 +134,7 @@ export interface DailyWagerLeaderboardEntry {
 
 export interface DailyWagerLeaderboardResponse {
 	dateKey: string;
+	gameId?: string;
 	entries: DailyWagerLeaderboardEntry[];
 	me: DailyWagerLeaderboardEntry | null;
 }
@@ -416,6 +417,35 @@ export function formatRaceHistoryTime(ms: number): string {
 	const hh = String(d.getHours()).padStart(2, '0');
 	const min = String(d.getMinutes()).padStart(2, '0');
 	return `${mm}.${dd} ${hh}:${min}`;
+}
+
+// Matches backend gamestore.ISTDateKey (UTC+05:30) regardless of device timezone
+export function getIstDateKey(offsetDays = 0): string {
+	const istOffsetMs = (5 * 60 + 30) * 60 * 1000;
+	const target = new Date(Date.now() + istOffsetMs + offsetDays * 86_400_000);
+	const y = target.getUTCFullYear();
+	const m = String(target.getUTCMonth() + 1).padStart(2, '0');
+	const d = String(target.getUTCDate()).padStart(2, '0');
+	return `${y}-${m}-${d}`;
+}
+
+// Matches backend carrace.ComputeWinningPayout (8% house edge strictly on losing pool)
+export function computeCarRaceWinningPayout(
+	betAmount: number,
+	totalPool: number,
+	winCarPool: number
+): number {
+	const bet = Math.floor(Number(betAmount) || 0);
+	const total = Math.floor(Number(totalPool) || 0);
+	const winPool = Math.floor(Number(winCarPool) || 0);
+	if (bet <= 0 || winPool <= 0) return 0;
+
+	const losingPool = Math.max(0, total - winPool);
+	const distributableProfit = Math.floor(losingPool * 0.92);
+	const profitShare = Math.floor((bet * distributableProfit) / winPool);
+	const payout = bet + profitShare;
+	const maxPay = Math.floor(bet * 15);
+	return Math.min(payout, maxPay);
 }
 
 export function computeRaceBetSlabs(availableDiamonds: number): number[] {
@@ -760,10 +790,21 @@ export async function fetchCarRaceMyHistory(): Promise<CarRaceMyHistoryEntry[]> 
 }
 
 export async function fetchDailyWagerLeaderboard(
-	limit = 50
+	limit = 50,
+	date?: string,
+	gameId?: string
 ): Promise<DailyWagerLeaderboardResponse> {
 	const idToken = await requireIdToken();
-	const res = await gamesApiFetch(`/leaderboard/daily-wager?limit=${encodeURIComponent(limit)}`, {
+	const params = new URLSearchParams({ limit: String(limit) });
+	const cleanDate = date?.trim();
+	if (cleanDate) {
+		params.set('date', cleanDate);
+	}
+	const cleanGameId = gameId?.trim();
+	if (cleanGameId) {
+		params.set('gameId', cleanGameId);
+	}
+	const res = await gamesApiFetch(`/leaderboard/daily-wager?${params.toString()}`, {
 		headers: { Authorization: `Bearer ${idToken}` }
 	});
 	const data = await res.json().catch(() => ({}));
@@ -776,6 +817,7 @@ export async function fetchDailyWagerLeaderboard(
 	const me = parseDailyWagerEntry(data.me);
 	return {
 		dateKey: String(data.dateKey ?? ''),
+		gameId: typeof data.gameId === 'string' ? data.gameId : undefined,
 		entries,
 		me
 	};

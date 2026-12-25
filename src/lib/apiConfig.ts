@@ -7,6 +7,7 @@ export interface AppRemoteConfig {
 	apiBaseUrl: string;
 	fallbackApiUrls: string[];
 	gamesApiBaseUrl: string;
+	fallbackGamesApiUrls: string[];
 	imagekitPublicKey: string;
 	zegoAppId: string;
 	zegoServerUrl: string;
@@ -83,6 +84,7 @@ const DEFAULT_CONFIG: AppRemoteConfig = {
 	apiBaseUrl: '',
 	fallbackApiUrls: [],
 	gamesApiBaseUrl: '',
+	fallbackGamesApiUrls: [],
 	imagekitPublicKey: '',
 	zegoAppId: '',
 	zegoServerUrl: '',
@@ -119,6 +121,9 @@ function readCachedConfig(): AppRemoteConfig {
 		const fallbackApiUrls = Array.isArray(parsed.fallbackApiUrls)
 			? parsed.fallbackApiUrls.map((u) => normalizeBaseUrl(String(u))).filter(Boolean)
 			: [];
+		const fallbackGamesApiUrls = Array.isArray(parsed.fallbackGamesApiUrls)
+			? parsed.fallbackGamesApiUrls.map((u) => normalizeBaseUrl(String(u))).filter(Boolean)
+			: [];
 		const apiTimeoutMs =
 			typeof parsed.apiTimeoutMs === 'number' && parsed.apiTimeoutMs >= 3000
 				? Math.min(parsed.apiTimeoutMs, 30000)
@@ -128,6 +133,7 @@ function readCachedConfig(): AppRemoteConfig {
 			apiBaseUrl,
 			fallbackApiUrls,
 			gamesApiBaseUrl,
+			fallbackGamesApiUrls,
 			imagekitPublicKey:
 				typeof parsed.imagekitPublicKey === 'string' ? parsed.imagekitPublicKey.trim() : '',
 			zegoAppId:
@@ -177,6 +183,9 @@ function saveCachedConfig(cfg: AppRemoteConfig) {
 
 let currentConfig: AppRemoteConfig = readCachedConfig();
 let activeBaseUrl: string = IS_DEBUG_MODE ? ENV_API_BASE_URL : currentConfig.apiBaseUrl;
+let activeGamesBaseUrl: string = IS_DEBUG_MODE
+	? ENV_GAMES_API_BASE_URL
+	: currentConfig.gamesApiBaseUrl;
 let initPromise: Promise<AppRemoteConfig> | null = null;
 let lastForceRefreshAt = 0;
 
@@ -207,6 +216,7 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 			api_base_url: DEFAULT_CONFIG.apiBaseUrl,
 			fallback_api_urls: JSON.stringify(DEFAULT_CONFIG.fallbackApiUrls),
 			games_api_base_url: DEFAULT_CONFIG.gamesApiBaseUrl,
+			fallback_games_api_urls: JSON.stringify(DEFAULT_CONFIG.fallbackGamesApiUrls),
 			imagekit_public_key: DEFAULT_CONFIG.imagekitPublicKey,
 			zego_app_id: DEFAULT_CONFIG.zegoAppId,
 			zego_server_url: DEFAULT_CONFIG.zegoServerUrl,
@@ -228,6 +238,9 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 		const apiBaseUrl = normalizeBaseUrl(getValue(rc, 'api_base_url').asString());
 		const fallbackApiUrls = parseFallbackList(getValue(rc, 'fallback_api_urls').asString());
 		const gamesApiBaseUrl = normalizeBaseUrl(getValue(rc, 'games_api_base_url').asString());
+		const fallbackGamesApiUrls = parseFallbackList(
+			getValue(rc, 'fallback_games_api_urls').asString()
+		);
 		const imagekitPublicKey = getValue(rc, 'imagekit_public_key').asString().trim();
 		const zegoAppId = normalizeZegoAppId(getValue(rc, 'zego_app_id').asString());
 		const zegoServerUrl = normalizeZegoServerUrl(getValue(rc, 'zego_server_url').asString());
@@ -241,6 +254,7 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 			apiBaseUrl: apiBaseUrl || currentConfig.apiBaseUrl,
 			fallbackApiUrls,
 			gamesApiBaseUrl: gamesApiBaseUrl || currentConfig.gamesApiBaseUrl,
+			fallbackGamesApiUrls,
 			imagekitPublicKey: imagekitPublicKey || currentConfig.imagekitPublicKey,
 			zegoAppId: zegoAppId || currentConfig.zegoAppId,
 			zegoServerUrl: zegoServerUrl || currentConfig.zegoServerUrl,
@@ -261,10 +275,14 @@ async function fetchFromRemoteConfig(force = false): Promise<AppRemoteConfig> {
 		};
 
 		const primaryChanged = next.apiBaseUrl !== currentConfig.apiBaseUrl;
+		const gamesPrimaryChanged = next.gamesApiBaseUrl !== currentConfig.gamesApiBaseUrl;
 		currentConfig = next;
 
 		if (primaryChanged || !activeBaseUrl) {
 			activeBaseUrl = next.apiBaseUrl;
+		}
+		if (gamesPrimaryChanged || !activeGamesBaseUrl) {
+			activeGamesBaseUrl = next.gamesApiBaseUrl;
 		}
 		saveCachedConfig(next);
 	} catch {
@@ -285,16 +303,19 @@ export function getCurrentApiBaseUrl(): string {
 
 export function getGamesApiBaseUrl(): string {
 	if (IS_DEBUG_MODE) return ENV_GAMES_API_BASE_URL;
-	return currentConfig.gamesApiBaseUrl;
+	return activeGamesBaseUrl || currentConfig.gamesApiBaseUrl;
 }
 
 export async function ensureGamesApiBaseUrl(): Promise<string> {
 	if (IS_DEBUG_MODE) return ENV_GAMES_API_BASE_URL;
-	if (currentConfig.gamesApiBaseUrl) return currentConfig.gamesApiBaseUrl;
+	const existing = activeGamesBaseUrl || currentConfig.gamesApiBaseUrl;
+	if (existing) return existing;
 	await initRemoteConfig().catch(() => {});
-	if (currentConfig.gamesApiBaseUrl) return currentConfig.gamesApiBaseUrl;
+	if (activeGamesBaseUrl || currentConfig.gamesApiBaseUrl) {
+		return activeGamesBaseUrl || currentConfig.gamesApiBaseUrl;
+	}
 	const refreshed = await refreshRemoteConfig(true, true);
-	return refreshed.gamesApiBaseUrl;
+	return activeGamesBaseUrl || refreshed.gamesApiBaseUrl;
 }
 
 function getGamesOriginUrl(baseUrl: string): string {
@@ -389,12 +410,7 @@ export async function refreshRemoteConfig(
 	return await fetchFromRemoteConfig(force);
 }
 
-function getCandidateBaseUrls(cfg: AppRemoteConfig): string[] {
-	if (IS_DEBUG_MODE) {
-		return ENV_API_BASE_URL ? [ENV_API_BASE_URL] : [];
-	}
-
-	const rawList = [activeBaseUrl, cfg.apiBaseUrl, ...cfg.fallbackApiUrls];
+function dedupeBaseUrls(rawList: string[]): string[] {
 	const seen = new Set<string>();
 	const result: string[] = [];
 	for (const url of rawList) {
@@ -405,6 +421,20 @@ function getCandidateBaseUrls(cfg: AppRemoteConfig): string[] {
 		}
 	}
 	return result;
+}
+
+function getCandidateBaseUrls(cfg: AppRemoteConfig): string[] {
+	if (IS_DEBUG_MODE) {
+		return ENV_API_BASE_URL ? [ENV_API_BASE_URL] : [];
+	}
+	return dedupeBaseUrls([activeBaseUrl, cfg.apiBaseUrl, ...cfg.fallbackApiUrls]);
+}
+
+function getCandidateGamesBaseUrls(cfg: AppRemoteConfig): string[] {
+	if (IS_DEBUG_MODE) {
+		return ENV_GAMES_API_BASE_URL ? [ENV_GAMES_API_BASE_URL] : [];
+	}
+	return dedupeBaseUrls([activeGamesBaseUrl, cfg.gamesApiBaseUrl, ...cfg.fallbackGamesApiUrls]);
 }
 
 function buildTargetUrl(baseUrl: string, path: string): string {
@@ -523,21 +553,76 @@ export async function gamesApiFetch(
 	path: string,
 	options: ApiFetchOptions = {}
 ): Promise<Response> {
-	const { retryOnFailover: _ignored, ...init } = options;
-	const baseUrl = await ensureGamesApiBaseUrl();
-	if (!baseUrl) {
-		throw new Error(
-			IS_DEBUG_MODE
-				? 'PUBLIC_GAMES_API_BASE_URL is missing in .env for debug mode.'
-				: 'Games server is currently unavailable.'
-		);
-	}
-
+	const { retryOnFailover = true, ...init } = options;
 	const timeoutMs = Math.max(
 		IS_DEBUG_MODE ? DEBUG_CONFIG.apiTimeoutMs : currentConfig.apiTimeoutMs,
-		20000
+		45000
 	);
-	return await fetchWithTimeout(buildTargetUrl(baseUrl, path), init, timeoutMs);
+
+	// DEBUG MODE: strictly use .env games URL
+	if (IS_DEBUG_MODE) {
+		if (!ENV_GAMES_API_BASE_URL) {
+			throw new Error('PUBLIC_GAMES_API_BASE_URL is missing in .env for debug mode.');
+		}
+		return await fetchWithTimeout(buildTargetUrl(ENV_GAMES_API_BASE_URL, path), init, timeoutMs);
+	}
+
+	// PRODUCTION MODE: use games_api_base_url + optional fallback_games_api_urls
+	await initRemoteConfig().catch(() => {});
+	if (getCandidateGamesBaseUrls(currentConfig).length === 0) {
+		await refreshRemoteConfig(true, true);
+	}
+
+	const method = (init.method || 'GET').toUpperCase();
+	const isReadOnly = method === 'GET' || method === 'HEAD';
+
+	const candidates = getCandidateGamesBaseUrls(currentConfig);
+	if (candidates.length === 0) {
+		throw new Error('Games server is currently unavailable.');
+	}
+
+	const attempted = new Set<string>();
+	let lastError: unknown;
+	let lastResponse: Response | null = null;
+
+	const tryCandidates = async (urls: string[]): Promise<Response | null> => {
+		for (const baseUrl of urls) {
+			if (attempted.has(baseUrl)) continue;
+			attempted.add(baseUrl);
+
+			try {
+				const resp = await fetchWithTimeout(buildTargetUrl(baseUrl, path), init, timeoutMs);
+
+				if (FAILOVER_STATUS_CODES.has(resp.status) && retryOnFailover) {
+					lastResponse = resp;
+					continue;
+				}
+
+				activeGamesBaseUrl = baseUrl;
+				return resp;
+			} catch (err) {
+				lastError = err;
+				const isTimeoutAbort = err instanceof DOMException && err.name === 'AbortError';
+				if (!retryOnFailover || (isTimeoutAbort && !isReadOnly)) {
+					throw err;
+				}
+			}
+		}
+		return null;
+	};
+
+	const firstHit = await tryCandidates(candidates);
+	if (firstHit) return firstHit;
+
+	if (retryOnFailover) {
+		const refreshed = await refreshRemoteConfig(true);
+		const freshCandidates = getCandidateGamesBaseUrls(refreshed);
+		const secondHit = await tryCandidates(freshCandidates);
+		if (secondHit) return secondHit;
+	}
+
+	if (lastResponse) return lastResponse;
+	throw lastError ?? new Error('Unable to reach VibeLive games server');
 }
 
 export async function buildGamesWsUrl(gameId: string, idToken: string): Promise<string> {

@@ -8,6 +8,7 @@
 		RACE_ROADS,
 		RACE_ROAD_MAP,
 		RACE_UI_ASSETS,
+		computeCarRaceWinningPayout,
 		computeDefaultBetAmount,
 		computeRaceBetSlabs,
 		connectCarRaceWS,
@@ -175,8 +176,13 @@
 		const exact = serverWinByRound[raceState.roundId];
 		if (typeof exact === 'number' && exact >= 0) return exact;
 		const winBet = Number(myBets[raceState.winnerCarId] ?? 0);
+		if (winBet <= 0) return 0;
+		const winCar = raceState.cars.find((c) => c.carId === raceState?.winnerCarId);
+		if (winCar && winCar.pool > 0 && raceState.totalPool > 0) {
+			return computeCarRaceWinningPayout(winBet, raceState.totalPool, winCar.pool);
+		}
 		const odds = Number(raceState.winnerOdds ?? 0);
-		if (winBet <= 0 || odds <= 0) return 0;
+		if (odds <= 0) return 0;
 		return Math.floor(winBet * odds);
 	});
 
@@ -946,6 +952,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="Vibe Race"
+		tabindex="-1"
 		onpointerdown={unlockAudioOnce}
 	>
 		<div
@@ -1896,6 +1903,10 @@
 															draggable="false"
 															class="h-7 w-12 object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]"
 														/>
+													{:else if row.payoutStatus === 'refunded'}
+														<span class="rounded-full bg-sky-500/20 px-2 py-0.5 text-[9px] font-bold text-sky-300">
+															Refunded
+														</span>
 													{:else}
 														<span class="rounded-full bg-white/10 px-2 py-0.5 text-[9px] font-bold text-amber-200">
 															Live
@@ -1908,9 +1919,13 @@
 												<span
 													class="font-black tabular-nums {row.myPrize > 0
 														? 'text-[#ffd34d]'
-														: 'text-white/45'}"
+														: row.payoutStatus === 'refunded'
+															? 'text-sky-300'
+															: 'text-white/45'}"
 												>
-													{formatRaceDiamonds(row.myPrize)}
+													{row.payoutStatus === 'refunded'
+														? 'Refund'
+														: formatRaceDiamonds(row.myPrize)}
 												</span>
 											</div>
 										{/each}

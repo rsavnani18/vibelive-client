@@ -65,6 +65,7 @@
 		seats = [],
 		mySeat = null,
 		carRaceEnabled = false,
+		isYouTubeActive = false,
 		showMembers = $bindable(false),
 		showExitConfirm = $bindable(false),
 		showMenu = $bindable(false),
@@ -77,6 +78,7 @@
 		onMention,
 		onOpenGiftForUser,
 		onOpenCarRace,
+		onOpenYouTube,
 		onToggleSelfMic,
 		onLeaveSelfSeat,
 		onOwnerMuteGuest,
@@ -92,6 +94,7 @@
 		speakerMuted?: boolean;
 		mySeat?: PartySeatState | null;
 		carRaceEnabled?: boolean;
+		isYouTubeActive?: boolean;
 		showMembers?: boolean;
 		showExitConfirm?: boolean;
 		showMenu?: boolean;
@@ -104,6 +107,7 @@
 		onMention: (username: string) => void;
 		onOpenGiftForUser: (uid: string) => void;
 		onOpenCarRace: () => void;
+		onOpenYouTube?: () => void;
 		onToggleSpeaker?: () => void;
 		onToggleSelfMic: () => void;
 		onLeaveSelfSeat: () => void;
@@ -747,7 +751,7 @@
 	</Sheet.Content>
 </Sheet.Root>
 
-<!-- 5. ROOM MENU BOTTOM SHEET (Separated Games & Controls Sections) -->
+<!-- 5. ROOM MENU BOTTOM SHEET (Separated Games, Streaming & Controls Sections) -->
 <Sheet.Root bind:open={showMenu}>
 	<Sheet.Content
 		side="bottom"
@@ -771,7 +775,7 @@
 							showMenu = false;
 							onOpenCarRace();
 						}}
-						class="flex flex-col items-center gap-1.5 rounded-2xl border border-amber-300/35 bg-gradient-to-b from-fuchsia-500/25 to-purple-700/25 py-3 text-[11px] font-extrabold text-amber-200 shadow-sm active:scale-95"
+						class="flex cursor-pointer flex-col items-center gap-1.5 rounded-2xl border border-amber-300/35 bg-gradient-to-b from-fuchsia-500/25 to-purple-700/25 py-3 text-[11px] font-extrabold text-amber-200 shadow-sm active:scale-95"
 					>
 						<img
 							src={carRaceIcon}
@@ -780,6 +784,46 @@
 							class="h-7 w-7 object-contain drop-shadow"
 						/>
 						<span>Vibe Race</span>
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		{#if isOwner && onOpenYouTube}
+			<!-- Streaming Section (Owner Only) -->
+			<div class="space-y-2.5">
+				<p class="px-0.5 text-[11px] font-extrabold tracking-[0.14em] text-purple-200/65 uppercase">
+					Streaming
+				</p>
+				<div class="grid grid-cols-3 gap-2.5">
+					<button
+						type="button"
+						onclick={() => {
+							tapHaptic(ImpactStyle.Light);
+							showMenu = false;
+							onOpenYouTube?.();
+						}}
+						class="relative flex cursor-pointer flex-col items-center gap-1.5 rounded-2xl border {isYouTubeActive
+							? 'border-red-400/60 bg-gradient-to-b from-red-500/28 to-purple-800/35 shadow-[0_0_16px_rgba(239,68,68,0.28)]'
+							: 'border-fuchsia-400/45 bg-gradient-to-b from-fuchsia-500/20 to-purple-800/30'} py-3 text-[11px] font-extrabold text-white shadow-sm active:scale-95"
+					>
+						{#if isYouTubeActive}
+							<span
+								class="absolute -top-1.5 right-1.5 rounded-full bg-red-600 px-1.5 py-[1px] text-[8px] font-black tracking-wider text-white uppercase shadow"
+							>
+								Live
+							</span>
+						{/if}
+
+						<!-- Official YouTube Icon -->
+						<svg viewBox="0 0 28 20" class="h-7 w-9 drop-shadow" aria-hidden="true">
+							<path
+								d="M27.4 3.1a3.5 3.5 0 0 0-2.5-2.5C22.7 0 14 0 14 0S5.3 0 3.1.6A3.5 3.5 0 0 0 .6 3.1C0 5.3 0 10 0 10s0 4.7.6 6.9a3.5 3.5 0 0 0 2.5 2.5C5.3 20 14 20 14 20s8.7 0 10.9-.6a3.5 3.5 0 0 0 2.5-2.5C28 14.7 28 10 28 10s0-4.7-.6-6.9Z"
+								fill="#FF0000"
+							/>
+							<path d="M11.2 14.3 18.5 10l-7.3-4.3v8.6Z" fill="#FFFFFF" />
+						</svg>
+						<span>YouTube</span>
 					</button>
 				</div>
 			</div>
@@ -798,7 +842,7 @@
 						showMenu = false;
 						showExitConfirm = true;
 					}}
-					class="flex flex-col items-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/18 py-3.5 text-[11px] font-bold text-rose-300 active:scale-95"
+					class="flex cursor-pointer flex-col items-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/18 py-3.5 text-[11px] font-bold text-rose-300 active:scale-95"
 				>
 					<Power class="h-5 w-5" />
 					<span>{isOwner ? 'End Room' : 'Leave Room'}</span>

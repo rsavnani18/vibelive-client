@@ -12,6 +12,7 @@
 		speakingLevels = {},
 		seatReactions = {},
 		isBusy = false,
+		compact = false,
 		onSeatTap
 	}: {
 		seatLayout?: 6 | 9;
@@ -20,11 +21,14 @@
 		speakingLevels?: Record<string, number>;
 		seatReactions?: Record<string, PartySeatReaction>;
 		isBusy?: boolean;
+		compact?: boolean;
 		onSeatTap: (seat: PartySeatState) => void;
 	} = $props();
 
 	let ownerSeat = $derived(seats.find((s) => s.seatNumber === 1) ?? null);
 	let nineGuestSeats = $derived(seats.filter((s) => s.seatNumber >= 2 && s.seatNumber <= 9));
+	let compactNineTopRow = $derived(seats.slice(0, 4));
+	let compactNineBottomRow = $derived(seats.slice(4, 9));
 
 	function getGenderSymbol(gender: string): string {
 		if (gender === 'female') return '♀';
@@ -37,7 +41,7 @@
 	}
 </script>
 
-{#snippet seatCell(seat: PartySeatState, isLargeOwner: boolean)}
+{#snippet seatCell(seat: PartySeatState, sizeMode: 'lg' | 'md' | 'sm' | 'xs')}
 	{@const occupied = Boolean(seat.uid)}
 	{@const isOwnerSeat = seat.seatNumber === 1}
 	{@const isMuted = seat.muted || seat.mutedByOwner}
@@ -48,6 +52,15 @@
 	{@const seatKey = `seat_${seat.seatNumber}`}
 	{@const activeReaction = occupied ? seatReactions[seatKey] : undefined}
 	{@const showReaction = Boolean(activeReaction && activeReaction.uid === seat.uid)}
+	{@const circleClass =
+		sizeMode === 'lg'
+			? 'h-[82px] w-[82px]'
+			: sizeMode === 'md'
+				? 'h-[62px] w-[62px]'
+				: sizeMode === 'sm'
+					? 'h-[54px] w-[54px]'
+					: 'h-[48px] w-[48px]'}
+	{@const isDense = sizeMode === 'sm' || sizeMode === 'xs'}
 
 	<button
 		type="button"
@@ -58,19 +71,19 @@
 			: seat.locked
 				? `Seat ${seat.seatNumber} locked`
 				: `Seat ${seat.seatNumber} empty`}
-		class="group relative flex flex-col items-center transition-transform outline-none active:scale-95 disabled:opacity-75"
+		class="group relative flex min-w-0 flex-col items-center transition-transform outline-none active:scale-95 disabled:opacity-75"
 	>
 		<!-- Circular Seat Slot -->
 		<div
 			data-party-seat-uid={occupied ? seat.uid : undefined}
-			class="relative flex items-center justify-center {isLargeOwner
-				? 'h-[82px] w-[82px]'
-				: 'h-[62px] w-[62px]'}"
+			class="relative flex items-center justify-center {circleClass}"
 		>
 			{#if occupied}
 				<!-- Purple Electric Lightning Aura (Bijli Effect) -->
 				<div
-					class="pointer-events-none absolute -inset-2.5 rounded-full transition-opacity duration-200 {isSpeaking
+					class="pointer-events-none absolute {isDense
+						? '-inset-1.5'
+						: '-inset-2.5'} rounded-full transition-opacity duration-200 {isSpeaking
 						? 'opacity-100'
 						: isMuted
 							? 'opacity-40'
@@ -165,7 +178,7 @@
 						{:else}
 							<div class="flex h-full w-full items-center justify-center">
 								<UserRound
-									class={`${isLargeOwner ? 'h-9 w-9' : 'h-6 w-6'} text-purple-200/75`}
+									class={`${sizeMode === 'lg' ? 'h-9 w-9' : isDense ? 'h-5 w-5' : 'h-6 w-6'} text-purple-200/75`}
 								/>
 							</div>
 						{/if}
@@ -188,24 +201,30 @@
 					<span
 						class="absolute -top-2.5 left-1/2 z-20 -translate-x-1/2 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 p-1 text-[#2a0a18] shadow-[0_0_10px_rgba(251,191,36,0.65)]"
 					>
-						<Crown class={isLargeOwner ? 'h-3.5 w-3.5' : 'h-2.5 w-2.5'} />
+						<Crown class={sizeMode === 'lg' ? 'h-3.5 w-3.5' : 'h-2.5 w-2.5'} />
 					</span>
 				{/if}
 
 				<!-- Muted Badge -->
 				{#if isMuted}
 					<span
-						class="absolute top-0 right-0 z-20 flex {isLargeOwner
+						class="absolute top-0 right-0 z-20 flex {sizeMode === 'lg'
 							? 'h-6 w-6'
-							: 'h-5 w-5'} items-center justify-center rounded-full border-2 border-[#170624] bg-rose-500 text-white shadow-sm"
+							: isDense
+								? 'h-4 w-4'
+								: 'h-5 w-5'} items-center justify-center rounded-full border-2 border-[#170624] bg-rose-500 text-white shadow-sm"
 					>
-						<MicOff class={isLargeOwner ? 'h-3 w-3' : 'h-2.5 w-2.5'} />
+						<MicOff class={sizeMode === 'lg' ? 'h-3 w-3' : 'h-2.5 w-2.5'} />
 					</span>
 				{/if}
 
 				<!-- Compact Level Pill -->
 				<span
-					class="absolute -bottom-1.5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/50 px-1.5 py-[1px] text-[9px] leading-tight font-extrabold whitespace-nowrap text-white shadow-sm {seat.gender === 'female'
+					class="absolute -bottom-1.5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/50 px-1.5 py-[1px] {sizeMode ===
+					'xs'
+						? 'text-[8px]'
+						: 'text-[9px]'} leading-tight font-extrabold whitespace-nowrap text-white shadow-sm {seat.gender ===
+					'female'
 						? 'bg-gradient-to-r from-pink-500 to-fuchsia-500'
 						: 'bg-gradient-to-r from-purple-600 to-amber-500'}"
 				>
@@ -219,9 +238,12 @@
 						: 'border-purple-300/30 bg-white/[0.07] text-purple-200/80 shadow-[0_6px_18px_rgba(124,58,237,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] group-hover:border-fuchsia-400/60 group-hover:text-white'}"
 				>
 					{#if seat.locked}
-						<Lock class={isLargeOwner ? 'h-6 w-6' : 'h-5 w-5'} />
+						<Lock class={sizeMode === 'lg' ? 'h-6 w-6' : isDense ? 'h-4 w-4' : 'h-5 w-5'} />
 					{:else}
-						<Plus class={isLargeOwner ? 'h-7 w-7' : 'h-5 w-5'} strokeWidth={2.2} />
+						<Plus
+							class={sizeMode === 'lg' ? 'h-7 w-7' : isDense ? 'h-4 w-4' : 'h-5 w-5'}
+							strokeWidth={2.2}
+						/>
 					{/if}
 				</div>
 			{/if}
@@ -229,7 +251,9 @@
 
 		<!-- Name + Gender -->
 		<p
-			class="mt-2.5 flex max-w-[88px] items-center justify-center gap-0.5 truncate text-[11px] leading-tight font-bold {occupied
+			class="{isDense ? 'mt-2' : 'mt-2.5'} flex {sizeMode === 'xs'
+				? 'max-w-[62px] text-[10px]'
+				: 'max-w-[84px] text-[11px]'} items-center justify-center gap-0.5 truncate leading-tight font-bold {occupied
 				? 'text-white'
 				: 'text-purple-200/60'}"
 		>
@@ -255,7 +279,10 @@
 
 		<!-- Gift Count Pill -->
 		<div
-			class="mt-1 inline-flex items-center gap-1 rounded-full border border-white/12 bg-black/40 px-2 py-[1px] text-[10px] font-bold text-purple-100/90 backdrop-blur-sm"
+			class="mt-1 inline-flex items-center gap-1 rounded-full border border-white/12 bg-black/40 {sizeMode ===
+			'xs'
+				? 'px-1.5 text-[9px]'
+				: 'px-2 text-[10px]'} py-[1px] font-bold text-purple-100/90 backdrop-blur-sm"
 		>
 			<Gift class="h-2.5 w-2.5 text-fuchsia-400" />
 			<span class="tabular-nums">{formatCompactGiftCount(seat.giftCount)}</span>
@@ -264,29 +291,60 @@
 {/snippet}
 
 <!-- Gradient Stage Backdrop Behind Seats -->
-<section class="relative mx-auto w-full max-w-[480px] shrink-0 px-3 pt-1 pb-2">
+<section
+	class="relative mx-auto w-full max-w-[480px] px-3 {compact
+		? 'flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1'
+		: 'shrink-0 pt-1 pb-2'}"
+>
 	<div
-		class="relative overflow-hidden rounded-[28px] border border-purple-300/14 bg-[radial-gradient(ellipse_at_50%_15%,rgba(168,85,247,0.32)_0%,rgba(109,28,118,0.22)_46%,rgba(16,4,26,0.52)_100%)] px-2 py-4 shadow-[0_18px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.1)]"
+		class="relative overflow-hidden rounded-[26px] border border-purple-300/14 bg-[radial-gradient(ellipse_at_50%_15%,rgba(168,85,247,0.32)_0%,rgba(109,28,118,0.22)_46%,rgba(16,4,26,0.52)_100%)] {compact
+			? 'px-2 py-3.5'
+			: 'px-2 py-4'} shadow-[0_18px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.1)]"
 	>
 		<!-- Subtle Stage Top Aura -->
 		<div
 			class="pointer-events-none absolute -top-12 left-1/2 h-32 w-56 -translate-x-1/2 rounded-full bg-fuchsia-500/25 blur-3xl"
 		></div>
 
-		{#if seatLayout === 9 && ownerSeat}
+		{#if compact}
+			{#if seatLayout === 9}
+				<!-- Compact 9-Seat YouTube Mode: Top 4 (Host + 2..4) | Bottom 5 (5..9) -->
+				<div class="relative z-10 flex flex-col gap-3">
+					<div class="grid w-full grid-cols-4 gap-1">
+						{#each compactNineTopRow as seat (seat.seatNumber)}
+							{@render seatCell(seat, 'sm')}
+						{/each}
+					</div>
+					<div class="grid w-full grid-cols-5 gap-1">
+						{#each compactNineBottomRow as seat (seat.seatNumber)}
+							{@render seatCell(seat, 'xs')}
+						{/each}
+					</div>
+				</div>
+			{:else}
+				<!-- Compact 6-Seat YouTube Mode: Clean 3x2 Grid -->
+				<div class="relative z-10 grid w-full grid-cols-3 gap-x-2 gap-y-3">
+					{#each seats.slice(0, 6) as seat (seat.seatNumber)}
+						{@render seatCell(seat, 'sm')}
+					{/each}
+				</div>
+			{/if}
+		{:else if seatLayout === 9 && ownerSeat}
+			<!-- Standard 9-Seat Audio Room -->
 			<div class="relative z-10 flex flex-col items-center gap-3.5">
-				{@render seatCell(ownerSeat, true)}
+				{@render seatCell(ownerSeat, 'lg')}
 
 				<div class="grid w-full grid-cols-4 gap-x-1.5 gap-y-3.5">
 					{#each nineGuestSeats as seat (seat.seatNumber)}
-						{@render seatCell(seat, false)}
+						{@render seatCell(seat, 'md')}
 					{/each}
 				</div>
 			</div>
 		{:else}
+			<!-- Standard 6-Seat Audio Room -->
 			<div class="relative z-10 grid w-full grid-cols-3 gap-x-2 gap-y-4">
 				{#each seats.slice(0, 6) as seat (seat.seatNumber)}
-					{@render seatCell(seat, false)}
+					{@render seatCell(seat, 'md')}
 				{/each}
 			</div>
 		{/if}

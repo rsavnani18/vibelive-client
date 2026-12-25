@@ -23,7 +23,6 @@
 		Check,
 		ChevronLeft,
 		Copy,
-		Image as ImageIcon,
 		Loader2,
 		MapPin,
 		Mars,
@@ -60,11 +59,6 @@
 		receivedGifts: ReceivedGiftItem[];
 	}
 
-	const tabs = [
-		{ id: 'info', label: 'Info' },
-		{ id: 'posts', label: 'Posts' }
-	] as const;
-
 	let profile = $state<PublicProfileData | null>(null);
 	let isLoading = $state(true);
 	let errorMsg = $state('');
@@ -80,18 +74,6 @@
 	let isBlocking = $state(false);
 	let showReportConfirm = $state(false);
 	let isReporting = $state(false);
-
-	// Horizontal swipe state for Info / Posts tabs
-	let activeTab = $state(0);
-	let swipeViewportEl = $state<HTMLDivElement | null>(null);
-	let dragOffset = $state(0);
-	let isDragging = $state(false);
-	let swipeAxis = $state<'horizontal' | 'vertical' | null>(null);
-
-	let startX = 0;
-	let startY = 0;
-	let startTime = 0;
-	let isMouseDown = false;
 
 	let targetUserId = $derived((page.params.userId ?? '').trim());
 	let isFemale = $derived(profile?.gender?.toLowerCase() === 'female');
@@ -382,90 +364,6 @@
 	function handlePageScroll(e: Event) {
 		const el = e.currentTarget as HTMLDivElement;
 		isScrolled = el.scrollTop > 165;
-	}
-
-	function selectTab(index: number) {
-		if (activeTab === index) return;
-		activeTab = index;
-		triggerHaptic(ImpactStyle.Light);
-	}
-
-	function beginSwipe(x: number, y: number) {
-		startX = x;
-		startY = y;
-		startTime = Date.now();
-		swipeAxis = null;
-		dragOffset = 0;
-		isDragging = true;
-	}
-
-	function moveSwipe(x: number, y: number) {
-		if (!isDragging) return;
-		const dx = x - startX;
-		const dy = y - startY;
-
-		if (swipeAxis === null) {
-			if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-			swipeAxis = Math.abs(dx) > Math.abs(dy) ? 'horizontal' : 'vertical';
-		}
-
-		if (swipeAxis !== 'horizontal') return;
-
-		const atStartEdge = activeTab === 0 && dx > 0;
-		const atEndEdge = activeTab === tabs.length - 1 && dx < 0;
-		dragOffset = atStartEdge || atEndEdge ? dx * 0.25 : dx;
-	}
-
-	function endSwipe() {
-		if (!isDragging) return;
-
-		const width = swipeViewportEl?.clientWidth || window.innerWidth || 360;
-		const elapsed = Math.max(1, Date.now() - startTime);
-		const velocity = Math.abs(dragOffset) / elapsed;
-
-		const passedDistance = Math.abs(dragOffset) > width * 0.22;
-		const passedFlick = Math.abs(dragOffset) > 36 && velocity > 0.35;
-
-		if (swipeAxis === 'horizontal' && (passedDistance || passedFlick)) {
-			if (dragOffset < 0 && activeTab < tabs.length - 1) {
-				activeTab += 1;
-				triggerHaptic(ImpactStyle.Light);
-			} else if (dragOffset > 0 && activeTab > 0) {
-				activeTab -= 1;
-				triggerHaptic(ImpactStyle.Light);
-			}
-		}
-
-		dragOffset = 0;
-		isDragging = false;
-		swipeAxis = null;
-	}
-
-	function handleTouchStart(e: TouchEvent) {
-		if (e.touches.length !== 1) return;
-		beginSwipe(e.touches[0].clientX, e.touches[0].clientY);
-	}
-
-	function handleTouchMove(e: TouchEvent) {
-		if (e.touches.length !== 1) return;
-		moveSwipe(e.touches[0].clientX, e.touches[0].clientY);
-	}
-
-	function handleMouseDown(e: MouseEvent) {
-		if (e.button !== 0) return;
-		isMouseDown = true;
-		beginSwipe(e.clientX, e.clientY);
-	}
-
-	function handleMouseMove(e: MouseEvent) {
-		if (!isMouseDown) return;
-		moveSwipe(e.clientX, e.clientY);
-	}
-
-	function handleMouseUp() {
-		if (!isMouseDown) return;
-		isMouseDown = false;
-		endSwipe();
 	}
 </script>
 
@@ -772,134 +670,57 @@
 				<!-- Subtle Divider -->
 				<div class="h-2 w-full bg-[#f4eff8] dark:bg-[#120209]"></div>
 
-				<!-- Horizontal Tabs Header (Info | Posts) -->
-				<div
-					role="tablist"
-					aria-label="Profile sections"
-					class="flex items-center gap-7 border-b border-pink-100 px-5 pt-3 dark:border-pink-300/10"
-				>
-					{#each tabs as tab, idx (tab.id)}
-						{@const isActive = activeTab === idx}
-						<button
-							type="button"
-							role="tab"
-							aria-selected={isActive}
-							onclick={() => selectTab(idx)}
-							class="relative flex cursor-pointer flex-col items-center pb-2.5 transition outline-none active:scale-95"
-						>
-							<span
-								class="text-[15px] transition-colors {isActive
-									? 'font-extrabold text-zinc-900 dark:text-white'
-									: 'font-semibold text-zinc-400 dark:text-pink-200/50'}"
-							>
-								{tab.label}
-							</span>
-							<span
-								class="absolute bottom-0 h-[3px] rounded-full transition-all duration-300 {isActive
-									? 'w-7 bg-gradient-to-r from-[#ff2e93] to-[#ff6bb5] opacity-100'
-									: 'w-0 opacity-0'}"
-							></span>
-						</button>
-					{/each}
-				</div>
+				<!-- Profile Details Section -->
+				<section class="w-full px-4 py-4">
+					<div class="space-y-5">
+						<!-- Rich Level & Charm Level Badges Side-by-Side -->
+						<div class="grid grid-cols-2 gap-3">
+							<RichLevelBadge
+								level={profile.richLevel}
+								badgeStyle={profile.richBadge ?? null}
+							/>
+							<CharmLevelBadge
+								level={profile.charmLevel}
+								badgeStyle={profile.charmBadge ?? null}
+							/>
+						</div>
 
-				<!-- Horizontal Swipeable Panels -->
-				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div
-					bind:this={swipeViewportEl}
-					ontouchstart={handleTouchStart}
-					ontouchmove={handleTouchMove}
-					ontouchend={endSwipe}
-					ontouchcancel={endSwipe}
-					onmousedown={handleMouseDown}
-					onmousemove={handleMouseMove}
-					onmouseup={handleMouseUp}
-					onmouseleave={handleMouseUp}
-					class="relative w-full flex-1 overflow-hidden touch-pan-y"
-				>
-					<div
-						style="transform: translate3d(calc(-{activeTab * 100}% + {dragOffset}px), 0, 0);"
-						class="flex w-full will-change-transform {isDragging && swipeAxis === 'horizontal'
-							? 'transition-none'
-							: 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'}"
-					>
-						<!-- Tab 1: Info -->
-						<section role="tabpanel" aria-hidden={activeTab !== 0} class="w-full shrink-0 px-4 py-4">
-							<div class="space-y-5">
-								<!-- Rich Level & Charm Level Badges Side-by-Side -->
-								<div class="grid grid-cols-2 gap-3">
-									<RichLevelBadge
-										level={profile.richLevel}
-										badgeStyle={profile.richBadge ?? null}
-									/>
-									<CharmLevelBadge
-										level={profile.charmLevel}
-										badgeStyle={profile.charmBadge ?? null}
-									/>
-								</div>
+						<!-- Contributor Section -> Star Fans -->
+						<div class="space-y-2.5">
+							<h3 class="text-[15px] font-extrabold tracking-tight text-zinc-900 dark:text-white">
+								Contributor
+							</h3>
 
-								<!-- Contributor Section -> Star Fans -->
-								<div class="space-y-2.5">
-									<h3 class="text-[15px] font-extrabold tracking-tight text-zinc-900 dark:text-white">
-										Contributor
-									</h3>
-
-									<button
-										type="button"
-										onclick={() => {
-	if (!profile) return;
-	triggerHaptic(ImpactStyle.Light);
-	void goto(`/u/${encodeURIComponent(profile.userId)}/star-fans`);
-}}
-
-										class="inline-flex min-w-[168px] cursor-pointer items-center gap-3 rounded-2xl bg-gradient-to-r from-[#ff2e93] via-[#ff4da6] to-[#ff6f91] px-4 py-3 text-left text-white shadow-[0_10px_24px_rgba(255,46,147,0.32)] transition hover:brightness-105 active:scale-95"
-									>
-										<div
-											class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/20 backdrop-blur-sm"
-										>
-											<Trophy class="h-5 w-5 text-amber-300 drop-shadow-sm" />
-										</div>
-										<div>
-											<p class="text-[10px] font-bold tracking-wider text-pink-100 uppercase">
-												Star
-											</p>
-											<p class="text-base leading-tight font-black tracking-tight text-white">
-												FANS
-											</p>
-										</div>
-									</button>
-								</div>
-
-								<!-- Gift Received Section -> /u/[userId]/gifts-wall -->
-								<div class="border-t border-pink-100 pt-4 dark:border-pink-300/10">
-									<GiftReceivedPreview
-										gifts={profile.receivedGifts}
-										href={`/u/${encodeURIComponent(profile.userId)}/gifts-wall`}
-									/>
-								</div>
-							</div>
-						</section>
-
-						<!-- Tab 2: Posts -->
-						<section role="tabpanel" aria-hidden={activeTab !== 1} class="w-full shrink-0 px-4 py-6">
-							<div
-								class="flex flex-col items-center justify-center rounded-3xl border border-dashed border-pink-200 bg-pink-50/40 px-6 py-12 text-center dark:border-pink-300/20 dark:bg-[#230613]/65"
+							<button
+								type="button"
+								onclick={() => {
+									if (!profile) return;
+									triggerHaptic(ImpactStyle.Light);
+									void goto(`/u/${encodeURIComponent(profile.userId)}/star-fans`);
+								}}
+								class="inline-flex min-w-[168px] cursor-pointer items-center gap-3 rounded-2xl bg-gradient-to-r from-[#ff2e93] via-[#ff4da6] to-[#ff6f91] px-4 py-3 text-left text-white shadow-[0_10px_24px_rgba(255,46,147,0.32)] transition hover:brightness-105 active:scale-95"
 							>
 								<div
-									class="flex h-14 w-14 items-center justify-center rounded-2xl bg-pink-100 text-[#ff2e93] dark:bg-[#ff2e93]/15 dark:text-[#ff5ca8]"
+									class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/20 backdrop-blur-sm"
 								>
-									<ImageIcon class="h-7 w-7" />
+									<Trophy class="h-5 w-5 text-amber-300 drop-shadow-sm" />
 								</div>
-								<h3 class="mt-4 text-sm font-extrabold text-zinc-900 dark:text-white">
-									No posts yet
-								</h3>
-								<p class="mt-1 max-w-[240px] text-xs leading-relaxed text-zinc-500 dark:text-pink-200/55">
-									Photos and updates shared by {profile.username} will appear here.
-								</p>
-							</div>
-						</section>
+								<div>
+									<p class="text-[10px] font-bold tracking-wider text-pink-100 uppercase">Star</p>
+									<p class="text-base leading-tight font-black tracking-tight text-white">FANS</p>
+								</div>
+							</button>
+						</div>
+
+						<!-- Gift Received Section -> /u/[userId]/gifts-wall -->
+						<div class="border-t border-pink-100 pt-4 dark:border-pink-300/10">
+							<GiftReceivedPreview
+								gifts={profile.receivedGifts}
+								href={`/u/${encodeURIComponent(profile.userId)}/gifts-wall`}
+							/>
+						</div>
 					</div>
-				</div>
+				</section>
 			</div>
 		</div>
 

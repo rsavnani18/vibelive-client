@@ -82,6 +82,8 @@
 				return 'Backpack';
 			case 'game_bet':
 				return 'Game Bet';
+			case 'game_refund':
+				return 'Refund';
 			case 'admin_debit':
 				return 'Adjustment';
 			case 'beans_exchange':
@@ -390,6 +392,8 @@
 										<Flame class="h-5 w-5" />
 									{:else if entry.type === 'beans_exchange'}
 										<ArrowLeftRight class="h-5 w-5" />
+									{:else if entry.type === 'game_refund'}
+										<RefreshCw class="h-5 w-5" />
 									{:else if entry.type === 'game_win' || entry.type === 'game_tip' || entry.type === 'game_bet'}
 										<Trophy class="h-5 w-5" />
 									{:else if entry.type === 'reward_credit'}

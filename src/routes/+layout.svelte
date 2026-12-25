@@ -6,6 +6,7 @@
 	import favicon from '#lib/assets/favicon.svg';
 	import PartyPipOverlay from '#lib/components/party/PartyPipOverlay.svelte';
 	import { preloadPartyEmojis } from '#lib/partyEmojis';
+	import { resyncNativePartyRoomOnForeground, syncNativePartyRoom } from '#lib/partyNative';
 	import { partySession } from '#lib/stores/partySession.svelte';
 	import { initSessionTheme } from '#lib/stores/theme.svelte';
 	import { auth } from '#lib/firebase';
@@ -78,6 +79,30 @@
 			!isAuthOrLegalRoute &&
 			!activeBanner
 	);
+
+	// Keep screen awake & run Android Foreground Service whenever user is in an active Party Room
+	$effect(() => {
+		const activeRoom = partySession.room;
+		if (!activeRoom) {
+			syncNativePartyRoom({ active: false });
+			return;
+		}
+
+		const seat = partySession.mySeat;
+		const micActive = Boolean(
+			seat && !seat.muted && !seat.mutedByOwner && partySession.audioState === 'connected'
+		);
+		const roomTitle = activeRoom.ownerUsername
+			? `${activeRoom.ownerUsername}'s Party Room`
+			: 'VibeLive Party Room';
+
+		syncNativePartyRoom({
+			active: true,
+			roomId: activeRoom.roomId,
+			roomTitle,
+			micActive
+		});
+	});
 
 	async function syncRemoteFlags(force = false) {
 		const cfg = force ? await refreshRemoteConfig(true) : await initRemoteConfig();
@@ -221,6 +246,12 @@
 			}
 		});
 
+		const handleVisibilityChange = () => {
+			if (document.visibilityState === 'visible') {
+				resyncNativePartyRoomOnForeground();
+			}
+		};
+
 		const handleContextMenu = (e: MouseEvent) => {
 			if (!isEditableTarget(e.target)) {
 				e.preventDefault();
@@ -264,6 +295,7 @@
 			}
 		};
 
+		document.addEventListener('visibilitychange', handleVisibilityChange);
 		window.addEventListener('contextmenu', handleContextMenu);
 		window.addEventListener('dragstart', handleDragStart);
 		window.addEventListener('touchstart', handleTouchStart, { passive: false });
@@ -279,6 +311,7 @@
 			unsubAuth();
 			setForegroundNotificationHandler(null);
 			if (bannerTimer) clearTimeout(bannerTimer);
+			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			window.removeEventListener('contextmenu', handleContextMenu);
 			window.removeEventListener('dragstart', handleDragStart);
 			window.removeEventListener('touchstart', handleTouchStart);
@@ -288,6 +321,7 @@
 			window.removeEventListener('gestureend', handleGesture);
 			window.removeEventListener('wheel', handleWheel);
 			window.removeEventListener('keydown', handleKeyDown);
+			syncNativePartyRoom({ active: false });
 		};
 	});
 </script>
